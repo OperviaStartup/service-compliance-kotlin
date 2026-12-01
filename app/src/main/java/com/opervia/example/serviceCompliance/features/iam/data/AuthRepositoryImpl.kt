@@ -64,6 +64,8 @@ class AuthRepositoryImpl(
         }
     }
 
+    override suspend fun cachedSession(): UserSession? = readSession()
+
     override suspend fun logout() {
         val saved = readSession()
         try {
