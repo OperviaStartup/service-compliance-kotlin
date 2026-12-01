@@ -40,11 +40,14 @@ import com.opervia.example.serviceCompliance.BuildConfig
 import com.opervia.example.serviceCompliance.core.session.UserSession
 import com.opervia.example.serviceCompliance.features.operations.presentation.FieldOperationsRoute
 import com.opervia.example.serviceCompliance.features.operations.presentation.FieldTasksRoute
+import com.opervia.example.serviceCompliance.features.operations.presentation.screens.CachedObligationsScreen
+import com.opervia.example.serviceCompliance.features.operations.domain.model.AssignedObligation
 import com.opervia.example.serviceCompliance.features.operations.domain.model.ExecutionRecord
 import com.opervia.example.serviceCompliance.features.iam.presentation.login.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import java.net.URI
+import java.io.IOException
 
 private const val LOGIN_ROUTE = "/login"
 private const val ACTIVE_ACCOUNT_ROUTE = "/active-account"
@@ -60,6 +63,7 @@ fun AppNavHost(container: AppContainer) {
     var restoreComplete by remember { mutableStateOf(false) }
     var restoreError by remember { mutableStateOf<String?>(null) }
     var restoreAttempt by remember { mutableStateOf(0) }
+    var cachedObligations by remember { mutableStateOf<List<AssignedObligation>?>(null) }
     val localBackend = BuildConfig.DEBUG && URI(BuildConfig.API_BASE_URL).host in setOf("10.0.2.2", "127.0.0.1", "localhost")
     val requiresLocalNetworkPermission = localBackend && Build.VERSION.SDK_INT >= 37
     var localNetworkAccess by remember { mutableStateOf<Boolean?>(null) }
@@ -82,10 +86,25 @@ fun AppNavHost(container: AppContainer) {
         if (localNetworkAccess != true) return@LaunchedEffect
         restoreComplete = false
         restoreError = null
+        cachedObligations = null
         session = try {
             container.authRepository.validateSession()
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: IOException) {
+            try {
+                val cached = container.authRepository.cachedSession()
+                if (cached?.role == "OPERATOR") {
+                    cachedObligations = container.localFieldOperationsStore.loadObligations(cached.userId)
+                } else {
+                    restoreError = "No se pudo validar la sesión guardada."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                restoreError = "No se pudieron recuperar las obligaciones guardadas."
+            }
+            null
         } catch (error: Exception) {
             restoreError = error.message ?: "No se pudo validar la sesión. Comprueba tu conexión."
             null
@@ -133,6 +152,11 @@ fun AppNavHost(container: AppContainer) {
             CircularProgressIndicator()
             Text("Verificando sesión…")
         }
+        return
+    }
+
+    cachedObligations?.let {
+        CachedObligationsScreen(it, onRetry = { restoreAttempt++ })
         return
     }
 

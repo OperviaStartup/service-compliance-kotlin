@@ -12,7 +12,7 @@ data class LoginResponseDto(
     val userId: Long,
     val fullName: String,
     val email: String,
-    val documentNumber: String,
+    val documentNumber: String?,
     val role: String,
     val refreshToken: String
 )
@@ -26,6 +26,6 @@ data class CurrentUserResponse(
     val id: Long,
     val fullName: String,
     val email: String,
-    val documentNumber: String,
+    val documentNumber: String?,
     val role: String
 )

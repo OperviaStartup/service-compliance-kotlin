@@ -6,6 +6,6 @@ data class UserSession(
     val userId: Long,
     val fullName: String,
     val email: String,
-    val documentNumber: String,
+    val documentNumber: String?,
     val role: String
 )
