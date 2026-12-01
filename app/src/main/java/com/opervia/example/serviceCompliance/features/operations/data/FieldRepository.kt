@@ -175,7 +175,8 @@ internal class FieldRepository(
     } catch (error: IOException) {
         throw OperationsFailure(
             OperationsFailureKind.SERVER,
-            "No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo."
+            "No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.",
+            cause = error
         )
     }
 

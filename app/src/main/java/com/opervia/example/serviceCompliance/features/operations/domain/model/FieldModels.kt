@@ -26,7 +26,12 @@ enum class EvidenceType { PHOTO, QR_CODE, LOCATION, SIGNATURE }
 
 enum class OperationsFailureKind { INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, CONFLICT, SERVER, UNKNOWN }
 
-class OperationsFailure(val kind: OperationsFailureKind, message: String, val code: String? = null) : Exception(message)
+class OperationsFailure(
+    val kind: OperationsFailureKind,
+    message: String,
+    val code: String? = null,
+    cause: Throwable? = null
+) : Exception(message, cause)
 
 data class EvidenceRecord(
     val id: Long,
