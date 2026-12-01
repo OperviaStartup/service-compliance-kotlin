@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.util.UUID
 import com.opervia.example.serviceCompliance.features.operations.domain.model.ExceptionReason
 import com.opervia.example.serviceCompliance.features.operations.domain.model.ExecutionState
 import com.opervia.example.serviceCompliance.features.operations.domain.model.EvidenceType
@@ -22,21 +23,27 @@ import com.opervia.example.serviceCompliance.features.operations.presentation.vi
 @Composable
 internal fun ExceptionReportScreen(
     state: FieldState,
-    onReport: (ExceptionReason, String, Long?, List<Long>) -> Unit,
+    onReport: (ExceptionReason, String, Long?, List<Long>, List<UUID>) -> Unit,
     onDone: () -> Unit
 ) {
     val flow = state.flow
-    if (flow == null || state.detail == null) {
+    val local = state.localProgress
+    if (!state.hasExecution || state.detail == null) {
         Page { InfoNote("Actualiza para recuperar la actividad antes de reportar un impedimento.") }
         return
     }
-    var reasonName by rememberSaveable(flow.id) { mutableStateOf(ExceptionReason.AREA_CLOSED.name) }
-    var description by rememberSaveable(flow.id) { mutableStateOf("") }
-    var stepId by rememberSaveable(flow.id) { mutableLongStateOf(-1L) }
-    var selectedEvidence by rememberSaveable(flow.id) { mutableStateOf(emptyList<Long>()) }
+    val executionKey = state.detail.obligation.id
+    val steps = local?.steps ?: flow?.steps.orEmpty()
+    val usingLocal = state.showingCachedDetail || local != null
+    var reasonName by rememberSaveable(executionKey) { mutableStateOf(ExceptionReason.AREA_CLOSED.name) }
+    var description by rememberSaveable(executionKey) { mutableStateOf("") }
+    var stepId by rememberSaveable(executionKey) { mutableLongStateOf(-1L) }
+    var selectedEvidence by rememberSaveable(executionKey) { mutableStateOf(emptyList<Long>()) }
+    var selectedLocalEvidence by rememberSaveable(executionKey) { mutableStateOf(emptyList<String>()) }
     var showSteps by remember { mutableStateOf(false) }
     val pending = state.pendingException
     val recorded = state.reportedException
+    val localRecorded = state.localReportedException
     LaunchedEffect(pending?.operationId) {
         pending?.let {
             reasonName = it.reason.name
@@ -48,35 +55,40 @@ internal fun ExceptionReportScreen(
     val reason = pending?.reason ?: ExceptionReason.valueOf(reasonName)
     val text = pending?.description ?: description
     val selectedStep = pending?.let { it.stepId ?: -1L } ?: stepId
-    val evidenceIds = pending?.evidenceIds ?: selectedEvidence
-    val editable = state.canEditSteps && recorded == null
-    val canSend = !state.busy && !state.sessionExpired && recorded == null &&
-        (pending != null || (editable && text.isNotBlank() && text.length <= 2000))
+    val acceptedSelection = selectedLocalEvidence.mapNotNull { state.confirmedLocalEvidence[UUID.fromString(it)] }
+    val pendingReferences = selectedLocalEvidence.filter { reference -> local?.evidence.orEmpty().any { it.operation.clientOperationId.toString() == reference } }
+    val evidenceIds = pending?.evidenceIds ?: (selectedEvidence + acceptedSelection).distinct()
+    val selectionAvailable = selectedLocalEvidence.all { it in pendingReferences || UUID.fromString(it) in state.confirmedLocalEvidence }
+    val editable = state.canEditSteps && recorded == null && localRecorded == null
+    val canSend = !state.busy && !state.sessionExpired && recorded == null && localRecorded == null &&
+        ((pending != null && !usingLocal) || (editable && selectionAvailable && text.isNotBlank() && text.length <= 2000))
     Page(footer = {
-        if (recorded == null) {
-            PrimaryAction(if (pending != null) "Reintentar reporte" else "Enviar para revisión", {
-                onReport(reason, text, selectedStep.takeIf { it > 0 }, evidenceIds)
+        if (recorded == null && localRecorded == null) {
+            PrimaryAction(if (pending != null) "Reintentar reporte" else if (usingLocal) "Guardar impedimento en dispositivo" else "Enviar para revisión", {
+                onReport(reason, text, selectedStep.takeIf { it > 0 }, evidenceIds, pendingReferences.map(UUID::fromString))
             }, enabled = canSend)
         }
         TextButton(onClick = onDone, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
             Text("Volver a la actividad")
         }
     }) {
-        Text(if (recorded != null) "Impedimento registrado" else "Reportar impedimento",
+        Text(if (localRecorded != null) "Impedimento guardado" else if (recorded != null) "Impedimento registrado" else "Reportar impedimento",
             style = MaterialTheme.typography.headlineMedium)
-        ObligationSummary(state.detail.obligation, flow.startsAt)
-        if (recorded != null) {
-            Section("Registro confirmado", icon = FieldSymbol.Check) {
-                StatusPill("Impedimento registrado", warning = true)
-                Text(reasonLabel(recorded.reason.name), fontWeight = FontWeight.SemiBold)
-                Text(recorded.description)
-                recorded.stepId?.let { id ->
-                    flow.steps.firstOrNull { it.id == id }?.let { Text("Paso: ${it.title}") }
+        ObligationSummary(state.detail.obligation, flow?.startsAt ?: state.detail.startsAt)
+        if (recorded != null || localRecorded != null) {
+            val operation = localRecorded?.operation
+            Section(if (localRecorded != null) "Registro pendiente de sincronización" else "Registro confirmado", icon = FieldSymbol.Check) {
+                StatusPill(if (localRecorded != null) "Guardado en dispositivo" else "Impedimento registrado", warning = true)
+                Text(reasonLabel((recorded?.reason ?: requireNotNull(operation?.reason)).name), fontWeight = FontWeight.SemiBold)
+                Text(recorded?.description ?: requireNotNull(operation?.description))
+                (recorded?.stepId ?: operation?.stepId)?.let { id ->
+                    steps.firstOrNull { it.id == id }?.let { Text("Paso: ${it.title}") }
                 }
-                Text("Registrado ${dateLabel(recorded.reportedAt)}", color = FieldMuted)
-                Text("Evidencias vinculadas: ${recorded.evidenceIds.size}", color = FieldMuted)
+                Text(if (localRecorded != null) "Guardado ${dateLabel(localRecorded.queuedAt)}" else "Registrado ${dateLabel(requireNotNull(recorded).reportedAt)}", color = FieldMuted)
+                Text("Evidencias vinculadas: ${recorded?.evidenceIds?.size ?: ((operation?.evidenceIds?.size ?: 0) + (operation?.evidenceRefs?.size ?: 0))}", color = FieldMuted)
             }
-            InfoNote(if (flow.state == ExecutionState.IN_PROGRESS)
+            InfoNote(if (localRecorded != null) "El impedimento está guardado en este dispositivo, pendiente de sincronización. La actividad sigue incompleta y puedes continuar antes de la hora límite."
+                else if (flow?.state == ExecutionState.IN_PROGRESS)
                 "La actividad sigue en curso e incompleta. Se conservan el avance y los requisitos pendientes; este reporte no envía la ejecución."
                 else "El reporte está guardado por separado. No modifica el resultado ni la revisión de la ejecución.")
         } else {
@@ -111,19 +123,19 @@ internal fun ExceptionReportScreen(
             Section("Paso afectado", icon = FieldSymbol.Steps) {
                 Box {
                     OutlinedButton(onClick = { showSteps = true }, enabled = editable, modifier = Modifier.fillMaxWidth()) {
-                        Text(flow.steps.firstOrNull { it.id == selectedStep }?.title ?: "Toda la actividad")
+                        Text(steps.firstOrNull { it.id == selectedStep }?.title ?: "Toda la actividad")
                     }
                     DropdownMenu(expanded = showSteps, onDismissRequest = { showSteps = false }) {
                         DropdownMenuItem(text = { Text("Toda la actividad") }, onClick = { stepId = -1; showSteps = false })
-                        flow.steps.forEach { step ->
+                        steps.forEach { step ->
                             DropdownMenuItem(text = { Text(step.title) }, onClick = { stepId = step.id; showSteps = false })
                         }
                     }
                 }
             }
-            val attachments = flow.photoRequirements.mapNotNull { photo ->
+            val attachments = flow?.photoRequirements.orEmpty().mapNotNull { photo ->
                 photo.evidenceId?.let { it to photo.title }
-            } + flow.evidenceRequirements.flatMap { requirement ->
+            } + flow?.evidenceRequirements.orEmpty().flatMap { requirement ->
                 requirement.evidence.mapIndexed { index, evidence ->
                     evidence.id to "${when (requirement.type) {
                         EvidenceType.PHOTO -> "Fotografía"
@@ -134,17 +146,29 @@ internal fun ExceptionReportScreen(
                 }
             }
             Section("Evidencias del reporte", icon = FieldSymbol.Photo, trailing = "Opcional") {
-                Text("Puedes vincular evidencias que ya estén registradas en esta ejecución.",
+                Text(if (usingLocal) "Puedes vincular evidencias registradas o guardadas en este dispositivo para esta actividad." else "Puedes vincular evidencias que ya estén registradas en esta ejecución.",
                     style = MaterialTheme.typography.bodySmall, color = FieldMuted)
                 attachments.distinctBy { it.first }.forEach { (id, title) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = id in evidenceIds, enabled = editable, onCheckedChange = { checked ->
                             selectedEvidence = if (checked) selectedEvidence + id else selectedEvidence - id
+                            if (!checked) selectedLocalEvidence = selectedLocalEvidence.filter { state.confirmedLocalEvidence[UUID.fromString(it)] != id }
                         })
                         Text(title, modifier = Modifier.weight(1f))
                     }
                 }
-                if (attachments.isEmpty()) Text("Todavía no hay evidencias registradas.", color = FieldMuted)
+                local?.evidence.orEmpty().forEachIndexed { index, capture ->
+                    val reference = capture.operation.clientOperationId.toString()
+                    val title = state.detail.photoRequirements.firstOrNull { it.id == capture.operation.photoRequirementId }?.title
+                        ?: "Evidencia local ${index + 1}"
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = reference in selectedLocalEvidence, enabled = editable, onCheckedChange = { checked ->
+                            selectedLocalEvidence = if (checked) selectedLocalEvidence + reference else selectedLocalEvidence - reference
+                        })
+                        Text("$title · Pendiente de sincronización", modifier = Modifier.weight(1f))
+                    }
+                }
+                if (attachments.isEmpty() && local?.evidence.isNullOrEmpty()) Text("Todavía no hay evidencias registradas.", color = FieldMuted)
             }
             InfoNote("Registrar el impedimento conserva la actividad incompleta. Los pasos y las fotos exigidas siguen siendo obligatorios para enviarla.")
         }

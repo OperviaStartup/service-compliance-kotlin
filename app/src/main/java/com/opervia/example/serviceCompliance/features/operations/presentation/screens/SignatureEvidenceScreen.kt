@@ -22,7 +22,7 @@ internal fun SignatureEvidenceScreen(state: PhotoState, onSave: (List<List<Signa
     Page(footer = {
         if (!registered) {
             if (state.draft?.checksum != null) {
-                PrimaryAction(if (state.draft.uploadPending) "Reintentar subida" else "Subir firma", onUpload, enabled = state.canUpload)
+                PrimaryAction(if (state.localQueuedOperationId != null) "Pendiente de sincronización" else if (state.localMode) "Guardar firma en dispositivo" else if (state.draft.uploadPending) "Reintentar subida" else "Subir firma", onUpload, enabled = state.canUpload)
                 if (!state.draft.uploadPending) TextButton(onClick = { strokes = emptyList(); onDiscard() }, enabled = !state.busy) {
                     Text("Volver a firmar")
                 }
@@ -52,6 +52,7 @@ internal fun SignatureEvidenceScreen(state: PhotoState, onSave: (List<List<Signa
         }
         InfoNote(when {
             registered -> "La firma está registrada y puede consultarse, pero no reemplazarse."
+            state.localQueuedOperationId != null -> "Firma guardada en este dispositivo, pendiente de sincronización. No puede reemplazarse."
             state.draft?.uploadPending == true -> "La subida no está confirmada. Conservamos el mismo archivo para reintentar."
             state.draft?.checksum != null -> "Revisa tu firma antes de subirla. Se enviará como PNG de hasta 1 MB."
             else -> "La firma solo se registra cuando confirmas su subida al servidor."

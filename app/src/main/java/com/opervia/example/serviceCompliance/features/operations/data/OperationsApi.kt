@@ -16,6 +16,10 @@ import retrofit2.http.Path
 
 /** Retrofit endpoints currently supported by the field-operation API. */
 internal interface OperationsApi {
+    @Multipart
+    @POST("api/v1/sync/batches")
+    suspend fun synchronizeBatch(@Part("manifest") manifest: RequestBody,
+                                 @Part files: List<MultipartBody.Part>): com.opervia.example.serviceCompliance.features.operations.domain.model.OfflineSyncResponse
     @GET("api/v1/executions")
     suspend fun executionHistory(
         @Query("fromDate") fromDate: String,

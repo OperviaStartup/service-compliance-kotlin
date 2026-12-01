@@ -4,7 +4,7 @@ enum class PhotoKind { PHOTO_REQUIREMENT, EVIDENCE_REQUIREMENT }
 
 /** Archivo privado y solicitud de subida; no se considera evidencia hasta confirmarlo con la API. */
 data class PhotoDraft(
-    val executionId: Long,
+    val executionId: Long?,
     val requirementId: Long,
     val kind: PhotoKind,
     val fileName: String,
@@ -14,7 +14,8 @@ data class PhotoDraft(
     val checksum: String? = null,
     val location: PhotoLocation? = null,
     val expectedVersion: Long? = null,
-    val uploadPending: Boolean = false
+    val uploadPending: Boolean = false,
+    val obligationId: Long? = null
 )
 
 data class PhotoLocation(val latitude: Double, val longitude: Double, val accuracyMeters: Double, val capturedAt: String? = null)

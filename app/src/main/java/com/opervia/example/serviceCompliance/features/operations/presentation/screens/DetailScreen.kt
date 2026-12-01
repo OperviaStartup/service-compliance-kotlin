@@ -37,10 +37,12 @@ internal fun DetailScreen(
     onContinue: () -> Unit
 ) {
     val obligation = state.obligation
-    val hasExecution = state.execution != null || state.flow != null
+    val hasExecution = state.hasExecution
     Page(footer = {
         if (obligation != null) PrimaryAction(
             when {
+                state.showingCachedDetail && hasExecution -> "Ver avance guardado"
+                state.localProgress != null -> "Continuar actividad"
                 state.flow != null -> if (state.flow.state == ExecutionState.SUBMITTED) "Ver ejecución enviada" else "Continuar actividad"
                 state.execution != null -> "Ver ejecución registrada"
                 obligation.status in setOf("SUBMITTED", "COMPLETED") -> "Actividad registrada"
@@ -48,8 +50,9 @@ internal fun DetailScreen(
             },
             onClick = if (hasExecution) onContinue else onStart,
             icon = if (hasExecution) null else Icons.Filled.PlayArrow,
-            enabled = !state.busy && !state.sessionExpired && state.flowConfirmed &&
-                (hasExecution || obligation.status !in setOf("SUBMITTED", "COMPLETED", "OVERDUE"))
+            enabled = !state.busy && !state.sessionExpired &&
+                (hasExecution || state.canStartOffline ||
+                    (state.queueReady && state.flowConfirmed && obligation.status !in setOf("SUBMITTED", "COMPLETED", "OVERDUE")))
         )
     }) {
         Text("Detalle de tarea", style = MaterialTheme.typography.headlineMedium)
@@ -106,7 +109,7 @@ internal fun DetailScreen(
                 }
             }
             if (detail.startsAt != null) {
-                Text("Al iniciar la actividad se consultan también los demás requisitos de evidencia.",
+                Text("Al iniciar la actividad estarán disponibles los demás requisitos de evidencia descargados.",
                     style = MaterialTheme.typography.bodySmall, color = FieldMuted)
             }
         }

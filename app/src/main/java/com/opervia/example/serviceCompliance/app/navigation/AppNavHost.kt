@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,8 @@ import com.opervia.example.serviceCompliance.features.operations.domain.model.Ex
 import com.opervia.example.serviceCompliance.features.iam.presentation.login.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.catch
 import java.net.URI
 import java.io.IOException
 
@@ -64,6 +67,7 @@ fun AppNavHost(container: AppContainer) {
     var restoreError by remember { mutableStateOf<String?>(null) }
     var restoreAttempt by remember { mutableStateOf(0) }
     var cachedObligations by remember { mutableStateOf<List<AssignedObligation>?>(null) }
+    var cachedObligationsOwner by remember { mutableStateOf<Long?>(null) }
     val localBackend = BuildConfig.DEBUG && URI(BuildConfig.API_BASE_URL).host in setOf("10.0.2.2", "127.0.0.1", "localhost")
     val requiresLocalNetworkPermission = localBackend && Build.VERSION.SDK_INT >= 37
     var localNetworkAccess by remember { mutableStateOf<Boolean?>(null) }
@@ -87,6 +91,7 @@ fun AppNavHost(container: AppContainer) {
         restoreComplete = false
         restoreError = null
         cachedObligations = null
+        cachedObligationsOwner = null
         session = try {
             container.authRepository.validateSession()
         } catch (cancelled: CancellationException) {
@@ -96,6 +101,7 @@ fun AppNavHost(container: AppContainer) {
                 val cached = container.authRepository.cachedSession()
                 if (cached?.role == "OPERATOR") {
                     cachedObligations = container.localFieldOperationsStore.loadObligations(cached.userId)
+                    cachedObligationsOwner = cached.userId
                 } else {
                     restoreError = "No se pudo validar la sesión guardada."
                 }
@@ -113,6 +119,7 @@ fun AppNavHost(container: AppContainer) {
     }
 
     LaunchedEffect(session?.userId) {
+        container.offlineSyncScheduler.requestCurrentUser()
         executionHistory.clear()
         executionHistoryOwner = null
         executionHistoryError = null
@@ -125,6 +132,22 @@ fun AppNavHost(container: AppContainer) {
             executionHistoryError = "No se pudo recuperar el historial guardado en este dispositivo."
         }
         executionHistoryOwner = userId
+    }
+
+    LaunchedEffect(session?.userId, cachedObligationsOwner) {
+        val owner = session?.takeIf { it.role == "OPERATOR" }?.userId ?: cachedObligationsOwner ?: return@LaunchedEffect
+        container.offlineOperationStore.syncChanges(owner).catch { error ->
+            if (error is CancellationException) throw error
+        }.collect {
+            try {
+                if (cachedObligationsOwner == owner) cachedObligations = container.localFieldOperationsStore.loadObligations(owner)
+                if (session?.userId == owner && executionHistoryOwner == owner) {
+                    val records = container.localFieldOperationsStore.loadExecutions(owner)
+                    executionHistory.clear(); executionHistory.addAll(records)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { executionHistoryError = "Actualiza para recuperar los registros confirmados de esta cuenta." }
+        }
     }
 
     if (localNetworkAccess == false) {
@@ -156,7 +179,17 @@ fun AppNavHost(container: AppContainer) {
     }
 
     cachedObligations?.let {
-        CachedObligationsScreen(it, onRetry = { restoreAttempt++ })
+        val userId = cachedObligationsOwner ?: return
+        val selectedId = selectedObligationId
+        if (selectedId == null) {
+            CachedObligationsScreen(it, onRetry = { restoreAttempt++ },
+                onOpenObligation = { id -> selectedObligationId = id })
+        } else {
+            BackHandler { selectedObligationId = null }
+            FieldOperationsRoute(container.operationsRepository, container.localFieldOperationsStore,
+                userId, selectedId, onExit = { selectedObligationId = null }, offlineMode = true,
+                onReconnect = { selectedObligationId = null; restoreAttempt++ }, offlineStore = container.offlineOperationStore)
+        }
         return
     }
 
@@ -255,11 +288,15 @@ fun AppNavHost(container: AppContainer) {
                             fullName = activeSession.fullName,
                             executionHistory = executionHistory.toList(),
                             localHistoryWarning = executionHistoryError,
+                            offlineStore = container.offlineOperationStore,
+                            syncStore = container.offlineSyncStore,
+                            synchronizer = container.operatorSynchronizer,
                             onOpenObligation = { selectedObligationId = it },
                             onLogout = onLogout
                         )
                     } else {
                         FieldOperationsRoute(
+                            offlineStore = container.offlineOperationStore,
                             repository = operationsRepository,
                             localStore = container.localFieldOperationsStore,
                             userId = activeSession.userId,

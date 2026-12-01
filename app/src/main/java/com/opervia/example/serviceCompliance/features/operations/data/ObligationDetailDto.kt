@@ -11,8 +11,12 @@ internal data class ObligationDetailDto(
     val startsAt: String?,
     val timezone: String,
     val steps: List<ObligationStepDto>,
-    val photoRequirements: List<ObligationPhotoRequirementDto>
+    val photoRequirements: List<ObligationPhotoRequirementDto>,
+    val evidenceRequirements: List<ObligationEvidenceRequirementDto>? = null
 )
+
+internal data class ObligationEvidenceRequirementDto(val id: Long, val type: String, val required: Boolean,
+    val minimumCount: Int, val maximumCount: Int, val position: Int, val constraints: Map<String, String>)
 
 internal data class ObligationStepDto(
     val id: Long,

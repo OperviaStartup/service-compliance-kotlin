@@ -25,7 +25,7 @@ internal fun StructuredEvidenceScreen(
     val qr = state.requirement?.type == EvidenceType.QR_CODE
     Page(footer = {
         if (state.draft != null) {
-            PrimaryAction(if (state.draft.uploadPending) "Reintentar registro" else "Registrar evidencia", onUpload,
+            PrimaryAction(if (state.localMode) "Guardar evidencia en dispositivo" else if (state.draft.uploadPending) "Reintentar registro" else "Registrar evidencia", onUpload,
                 enabled = state.canUpload)
             if (!state.draft.uploadPending) TextButton(onClick = onDiscard, enabled = !state.busy) { Text("Descartar captura local") }
         }
@@ -38,7 +38,8 @@ internal fun StructuredEvidenceScreen(
             FieldCard {
                 Text(if (qr) "Código QR de la actividad" else "Ubicación del dispositivo", fontWeight = FontWeight.Bold)
                 Text("${requirement.evidence.size}/${requirement.maximumCount} registradas · mínimo ${requirement.minimumCount}" +
-                    if (requirement.required) " · Obligatoria" else " · Opcional", color = FieldMuted)
+                    (if (requirement.required) " · Obligatoria" else " · Opcional") +
+                    if (state.localEvidence.isNotEmpty()) " · ${state.localEvidence.size} pendientes" else "", color = FieldMuted)
                 if (qr) requirement.constraints["expectedPrefix"]?.let { Text("Prefijo esperado: $it", color = FieldMuted) }
                 else requirement.constraints["maxAccuracyMeters"]?.let { Text("Precisión máxima: $it m", color = FieldMuted) }
                 requirement.constraints["maxAgeMinutes"]?.let { Text("Antigüedad máxima: $it minutos", color = FieldMuted) }
@@ -61,8 +62,8 @@ internal fun StructuredEvidenceScreen(
                         else "Revisa los datos antes de registrarlos. Una evidencia registrada no puede reemplazarse.", warning = draft.uploadPending)
                 }
             }
-            if (requirement.evidence.isNotEmpty()) {
-                Section("Evidencias registradas", icon = FieldSymbol.Check) {
+            if (requirement.evidence.isNotEmpty() || state.localEvidence.isNotEmpty()) {
+                Section(if (state.localEvidence.isNotEmpty()) "Evidencias guardadas" else "Evidencias registradas", icon = FieldSymbol.Check) {
                     requirement.evidence.forEachIndexed { index, evidence ->
                         Text("Registro ${index + 1}", fontWeight = FontWeight.SemiBold)
                         if (qr) Text(evidence.textValue.orEmpty())
@@ -71,7 +72,16 @@ internal fun StructuredEvidenceScreen(
                         }
                         evidence.capturedAt?.let { Text("Capturada ${dateLabel(it)}", color = FieldMuted) }
                     }
-                    InfoNote("Estos datos están registrados en el servidor. Actualiza para consultar el avance más reciente.")
+                    state.localEvidence.forEachIndexed { index, item ->
+                        Text("Captura local ${index + 1} · Pendiente de sincronización", fontWeight = FontWeight.SemiBold)
+                        if (qr) Text(item.operation.textValue.orEmpty())
+                        else item.operation.latitude?.let { latitude ->
+                            LocationValues(PhotoLocation(latitude, requireNotNull(item.operation.longitude), requireNotNull(item.operation.accuracyMeters)))
+                        }
+                        item.operation.capturedAt?.let { Text("Capturada ${dateLabel(it)}", color = FieldMuted) }
+                    }
+                    InfoNote(if (state.localEvidence.isNotEmpty()) "Las capturas locales todavía no están aceptadas por el servidor. Se conservan para sincronizarlas."
+                        else "Estos datos están registrados en el servidor. Actualiza para consultar el avance más reciente.")
                 }
             }
             if (state.submissionPending) InfoNote("Confirma el envío o impedimento pendiente antes de registrar nuevas evidencias.", warning = true)
