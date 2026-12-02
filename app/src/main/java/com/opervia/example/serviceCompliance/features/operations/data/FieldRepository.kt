@@ -73,6 +73,7 @@ internal class FieldRepository(
 
     override suspend fun uploadPhoto(upload: PhotoUpload): Long = apiCall {
         val draft = upload.draft
+        require(draft.obligationId == null && draft.executionId != null) { "La evidencia local debe enviarse mediante la cola." }
         require(upload.bytes.isNotEmpty() && upload.bytes.size <= MAX_PHOTO_BYTES)
         val mime = requireNotNull(draft.contentType)
         require(mime == "image/jpeg" || mime == "image/png")
@@ -96,6 +97,7 @@ internal class FieldRepository(
     }
 
     override suspend fun uploadStructuredEvidence(draft: StructuredEvidenceDraft): RequiredEvidence = apiCall {
+        require(draft.obligationId == null && draft.executionId != null) { "La evidencia local debe enviarse mediante la cola." }
         require(draft.type == EvidenceType.QR_CODE || draft.type == EvidenceType.LOCATION)
         api.uploadStructuredEvidence(draft.executionId, draft.requirementId, draft.idempotencyKey,
             StructuredEvidenceRequest(draft.textValue, draft.location?.latitude, draft.location?.longitude,
@@ -262,6 +264,10 @@ internal class FieldRepository(
         },
         photoRequirements = photoRequirements.sortedBy { it.position }.map { requirement ->
             ObligationPhotoRequirement(requirement.id, requirement.title, requirement.description, requirement.position)
+        },
+        evidenceRequirements = evidenceRequirements?.sortedBy { it.position }?.map {
+            ExecutionEvidenceRequirement(it.id, EvidenceType.valueOf(it.type), it.required, it.minimumCount,
+                it.maximumCount, it.position, it.constraints, emptyList())
         }
     )
 

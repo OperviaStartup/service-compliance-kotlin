@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,7 +20,11 @@ import com.opervia.example.serviceCompliance.features.operations.presentation.co
 import com.opervia.example.serviceCompliance.features.operations.presentation.components.PrimaryAction
 
 @Composable
-internal fun CachedObligationsScreen(obligations: List<AssignedObligation>, onRetry: () -> Unit) {
+internal fun CachedObligationsScreen(
+    obligations: List<AssignedObligation>,
+    onRetry: () -> Unit,
+    onOpenObligation: (Long) -> Unit
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentPadding = PaddingValues(16.dp),
@@ -29,7 +34,7 @@ internal fun CachedObligationsScreen(obligations: List<AssignedObligation>, onRe
             Text("Obligaciones guardadas", style = MaterialTheme.typography.headlineSmall)
         }
         item {
-            InfoNote("Vista local de solo lectura. Conéctate para actualizar y registrar avances.")
+            InfoNote("Vista local. Abre una actividad descargada para consultar o guardar sus pasos; los cambios quedan pendientes de sincronización.")
         }
         item { PrimaryAction("Reconectar", onRetry) }
         if (obligations.isEmpty()) {
@@ -40,6 +45,7 @@ internal fun CachedObligationsScreen(obligations: List<AssignedObligation>, onRe
                 Text(obligation.title, style = MaterialTheme.typography.titleMedium)
                 Text(obligation.siteName, style = MaterialTheme.typography.bodyMedium)
                 Text(statusLabel(obligation.status), style = MaterialTheme.typography.labelMedium)
+                TextButton(onClick = { onOpenObligation(obligation.id) }) { Text("Ver detalle guardado") }
             }
         }
     }

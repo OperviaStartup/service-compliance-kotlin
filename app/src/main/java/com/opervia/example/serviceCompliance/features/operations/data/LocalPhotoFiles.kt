@@ -18,18 +18,24 @@ internal class LocalPhotoFiles(
     }
 ) : PhotoFiles {
     override fun create(userId: Long, executionId: Long): String {
-        val directory = directory(userId, executionId)
+        return createIn(directory(userId, "execution-$executionId").also { require(executionId > 0) })
+    }
+
+    override fun createOffline(userId: Long, obligationId: Long): String =
+        createIn(directory(userId, "obligation-$obligationId").also { require(obligationId > 0) })
+
+    private fun createIn(directory: File): String {
         check(directory.isDirectory || directory.mkdirs()) { "No se pudo preparar el archivo de la cámara." }
         val name = "${UUID.randomUUID()}.jpg"
         check(File(directory, name).createNewFile()) { "No se pudo crear el archivo de la cámara." }
         return name
     }
 
-    private fun directory(userId: Long, executionId: Long): File {
-        require(userId > 0 && executionId > 0)
+    private fun directory(userId: Long, scope: String): File {
+        require(userId > 0)
         val userDirectory = File(root.canonicalFile, "user-$userId")
         require(userDirectory.canonicalFile == userDirectory.absoluteFile)
-        val expected = File(userDirectory, "execution-$executionId")
+        val expected = File(userDirectory, scope)
         val directory = expected.canonicalFile
         require(directory == expected.absoluteFile)
         return directory
@@ -37,7 +43,13 @@ internal class LocalPhotoFiles(
 
     override fun file(userId: Long, draft: PhotoDraft): File {
         require(draft.fileName.matches(Regex("[0-9a-fA-F-]{36}\\.jpg"))) { "Referencia de foto inválida." }
-        val directory = directory(userId, draft.executionId)
+        val directory = if (draft.obligationId != null) {
+            require(draft.obligationId > 0)
+            directory(userId, "obligation-${draft.obligationId}")
+        } else {
+            require(requireNotNull(draft.executionId) > 0)
+            directory(userId, "execution-${draft.executionId}")
+        }
         val file = File(directory, draft.fileName).canonicalFile
         require(file.parentFile == directory) { "Referencia de foto inválida." }
         return file

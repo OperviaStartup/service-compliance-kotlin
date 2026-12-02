@@ -10,6 +10,9 @@ import com.opervia.example.serviceCompliance.features.operations.presentation.vi
 import com.opervia.example.serviceCompliance.features.operations.domain.model.ExecutionRecord
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.OperationsRepository
 import com.opervia.example.serviceCompliance.features.operations.data.LocalFieldOperationsStore
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.OfflineOperationStore
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.OfflineSyncStore
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.OperatorSynchronizer
 
 @Composable
 fun FieldTasksRoute(
@@ -20,10 +23,15 @@ fun FieldTasksRoute(
     executionHistory: List<ExecutionRecord>,
     localHistoryWarning: String?,
     onOpenObligation: (Long) -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    offlineStore: OfflineOperationStore? = null,
+    syncStore: OfflineSyncStore? = null,
+    synchronizer: OperatorSynchronizer? = null
 ) {
-    val factory = remember(repository, localStore, userId) { FieldTasksViewModelFactory(repository, localStore, userId) }
-    val model: FieldTasksViewModel = viewModel(key = "field-tasks", factory = factory)
+    val factory = remember(repository, localStore, userId, offlineStore, syncStore, synchronizer) {
+        FieldTasksViewModelFactory(repository, localStore, userId, offlineStore, syncStore, synchronizer)
+    }
+    val model: FieldTasksViewModel = viewModel(key = "field-tasks-$userId", factory = factory)
     FieldTasksScreen(
         model,
         fullName,
@@ -39,11 +47,14 @@ fun FieldTasksRoute(
 private class FieldTasksViewModelFactory(
     private val repository: OperationsRepository,
     private val localStore: LocalFieldOperationsStore,
-    private val userId: Long
+    private val userId: Long,
+    private val offlineStore: OfflineOperationStore?,
+    private val syncStore: OfflineSyncStore?,
+    private val synchronizer: OperatorSynchronizer?
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass == FieldTasksViewModel::class.java) { "Unsupported ViewModel type" }
         @Suppress("UNCHECKED_CAST")
-        return FieldTasksViewModel(repository, localStore, userId) as T
+        return FieldTasksViewModel(repository, localStore, userId, offlineStore, syncStore, synchronizer) as T
     }
 }

@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.opervia.example.serviceCompliance.features.operations.domain.model.*
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.*
+import com.opervia.example.serviceCompliance.features.operations.data.offline.OfflineEvidenceAccess
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -21,11 +23,14 @@ data class StructuredEvidenceState(
     val submissionPending: Boolean = false,
     val busy: Boolean = false,
     val sessionExpired: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val localMode: Boolean = false,
+    val localCanEdit: Boolean = false,
+    val localEvidence: List<QueuedOfflineOperation> = emptyList()
 ) {
-    val canCapture: Boolean get() = flowConfirmed && flow?.canEdit == true &&
-        flow.state == ExecutionState.IN_PROGRESS && !busy && !sessionExpired && !submissionPending &&
-        draft?.uploadPending != true && requirement?.let { it.evidence.size < it.maximumCount } == true
+    val canCapture: Boolean get() = (if (localMode) localCanEdit else flowConfirmed && flow?.canEdit == true &&
+        flow.state == ExecutionState.IN_PROGRESS) && !busy && !sessionExpired && !submissionPending &&
+        draft?.uploadPending != true && requirement?.let { it.evidence.size + localEvidence.size < it.maximumCount } == true
     val canUpload: Boolean get() = !busy && !sessionExpired && draft != null &&
         (draft.uploadPending || canCapture)
 }
@@ -39,7 +44,8 @@ class StructuredEvidenceViewModel(
     private val obligationId: Long,
     private val requirementId: Long,
     private val now: () -> Instant = Instant::now,
-    private val qrImages: QrImageReader? = null
+    private val qrImages: QrImageReader? = null,
+    private val offline: OfflineEvidenceAccess? = null
 ) : ViewModel() {
     private val mutable = MutableStateFlow(StructuredEvidenceState())
     val state = mutable.asStateFlow()
@@ -50,6 +56,7 @@ class StructuredEvidenceViewModel(
     fun refresh() = perform {
         mutable.value = mutable.value.copy(flowConfirmed = false)
         val requirement = loadRequirement()
+        if (mutable.value.localMode) return@perform
         val flow = requireNotNull(mutable.value.flow)
         val draft = store.structuredDraft(userId, flow.id, requirementId)
         mutable.value = mutable.value.copy(draft = draft)
@@ -84,8 +91,10 @@ class StructuredEvidenceViewModel(
         requirement.constraints["expectedPrefix"]?.let { prefix ->
             if (!text.startsWith(prefix)) throw invalid("El código QR no corresponde al prefijo exigido para esta actividad.")
         }
-        saveCapture(StructuredEvidenceDraft(requireNotNull(mutable.value.flow).id, requirementId, EvidenceType.QR_CODE,
-            "evidence-${UUID.randomUUID()}", now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString(), textValue = text))
+        saveCapture(StructuredEvidenceDraft(mutable.value.flow?.id, requirementId, EvidenceType.QR_CODE,
+            "${if (mutable.value.localMode) "offline" else "evidence"}-${UUID.randomUUID()}",
+            now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString(), textValue = text,
+            obligationId = obligationId.takeIf { mutable.value.localMode }))
     }
 
     fun captureLocation() = perform {
@@ -102,11 +111,23 @@ class StructuredEvidenceViewModel(
         if (point.accuracyMeters > maximum) {
             throw invalid("La precisión obtenida supera el máximo de $maximum m. Vuelve a obtener la ubicación.")
         }
-        saveCapture(StructuredEvidenceDraft(requireNotNull(mutable.value.flow).id, requirementId, EvidenceType.LOCATION,
-            "evidence-${UUID.randomUUID()}", (point.capturedAt?.let(Instant::parse) ?: now()).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString(), location = point))
+        saveCapture(StructuredEvidenceDraft(mutable.value.flow?.id, requirementId, EvidenceType.LOCATION,
+            "${if (mutable.value.localMode) "offline" else "evidence"}-${UUID.randomUUID()}",
+            (point.capturedAt?.let(Instant::parse) ?: now()).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString(), location = point,
+            obligationId = obligationId.takeIf { mutable.value.localMode }))
     }
 
     private suspend fun ensureCaptureAllowed(requirement: ExecutionEvidenceRequirement) {
+        if (mutable.value.localMode) {
+            val context = requireNotNull(offline).load()
+            val existing = offline.drafts.offlineStructuredDraft(userId, obligationId, requirementId)
+            mutable.value = mutable.value.copy(draft = existing)
+            if (!context.editable || existing?.uploadPending == true ||
+                requirement.evidence.size + context.evidence(PhotoKind.EVIDENCE_REQUIREMENT, requirementId).size >= requirement.maximumCount) {
+                throw invalid(context.reason ?: "El requisito no admite otra captura local.")
+            }
+            return
+        }
         val flow = requireNotNull(mutable.value.flow)
         val existing = store.structuredDraft(userId, flow.id, requirementId)
         mutable.value = mutable.value.copy(draft = existing)
@@ -117,7 +138,8 @@ class StructuredEvidenceViewModel(
     }
 
     private suspend fun saveCapture(draft: StructuredEvidenceDraft) {
-        store.saveStructuredDraft(userId, draft)
+        if (draft.obligationId != null) requireNotNull(offline).drafts.saveOfflineStructuredDraft(userId, obligationId, draft)
+        else store.saveStructuredDraft(userId, draft)
         mutable.value = mutable.value.copy(draft = draft)
     }
 
@@ -126,6 +148,25 @@ class StructuredEvidenceViewModel(
         perform {
             var draft = mutable.value.draft ?: return@perform
             val requirement = loadRequirement()
+            if (mutable.value.localMode) {
+                val access = requireNotNull(offline)
+                draft = mutable.value.draft ?: return@perform
+                if (!draft.uploadPending) ensureCaptureAllowed(requirement)
+                val capture = OfflineEvidenceCapture(access.operationId(draft.idempotencyKey), PhotoKind.EVIDENCE_REQUIREMENT,
+                    requirementId, draft.type, draft.capturedAt, draft.textValue, draft.location)
+                val pending = draft.copy(uploadPending = true)
+                saveCapture(pending)
+                try {
+                    access.save(capture)
+                } catch (failure: IllegalArgumentException) {
+                    saveCapture(draft.copy(uploadPending = false))
+                    throw invalid(failure.message ?: "Revisa la captura local.")
+                }
+                access.drafts.removeOfflineStructuredDraft(userId, obligationId, requirementId)
+                mutable.value = mutable.value.copy(draft = null)
+                loadLocalRequirement()
+                return@perform
+            }
             if (draft.executionId != mutable.value.flow?.id || draft.type != requirement.type) {
                 throw invalid("La captura no corresponde al requisito de esta actividad.")
             }
@@ -179,16 +220,61 @@ class StructuredEvidenceViewModel(
     }
 
     private suspend fun loadRequirement(): ExecutionEvidenceRequirement {
+        if (useLocal()) return loadLocalRequirement()
+        try {
         val flow = repository.currentExecution(obligationId)
             ?: throw invalid("Primero inicia la actividad.")
         if (flow.operatorId != userId || flow.obligationId != obligationId) {
             throw OperationsFailure(OperationsFailureKind.FORBIDDEN, "La evidencia no corresponde a tu asignación.")
         }
+        offline?.confirmFlow(flow)
         val requirement = flow.evidenceRequirements.firstOrNull { it.id == requirementId &&
             it.type in setOf(EvidenceType.QR_CODE, EvidenceType.LOCATION) }
             ?: throw invalid("El requisito de evidencia ya no está disponible.")
         mutable.value = mutable.value.copy(flow = flow, requirement = requirement, flowConfirmed = true,
             submissionPending = store.hasPendingSubmission(userId, obligationId), sessionExpired = false)
+        return requirement
+        } catch (failure: OperationsFailure) {
+            if (failure.cause !is IOException || offline == null) throw failure
+            return loadLocalRequirement()
+        }
+    }
+
+    private suspend fun useLocal(): Boolean = offline?.let {
+        mutable.value.localMode || it.preferLocal() || it.drafts.offlineStructuredDraft(userId, obligationId, requirementId) != null
+    } ?: false
+
+    private suspend fun loadLocalRequirement(): ExecutionEvidenceRequirement {
+        val access = requireNotNull(offline)
+        val context = access.load()
+        val requirement = (context.snapshot.flow?.evidenceRequirements ?: context.snapshot.detail.evidenceRequirements.orEmpty())
+            .firstOrNull { it.id == requirementId && it.type in setOf(EvidenceType.QR_CODE, EvidenceType.LOCATION) }
+            ?: throw invalid("Descarga este requisito con conexión antes de capturarlo offline.")
+        val queued = context.evidence(PhotoKind.EVIDENCE_REQUIREMENT, requirementId)
+        var draft = access.drafts.offlineStructuredDraft(userId, obligationId, requirementId)
+        if (draft?.uploadPending == true && queued.any { "offline-${it.operation.clientOperationId}" == draft!!.idempotencyKey }) {
+            access.drafts.removeOfflineStructuredDraft(userId, obligationId, requirementId)
+            draft = null
+        }
+        var original = context.snapshot.flow?.let { store.structuredDraft(userId, it.id, requirementId) }
+        val previous = original
+        if (previous != null && !previous.uploadPending &&
+            ((draft?.capturedAt == previous.capturedAt && draft.textValue == previous.textValue && draft.location == previous.location) ||
+                queued.any { it.operation.capturedAt == previous.capturedAt && it.operation.textValue == previous.textValue &&
+                    it.operation.latitude == previous.location?.latitude && it.operation.longitude == previous.location?.longitude &&
+                    it.operation.accuracyMeters == previous.location?.accuracyMeters })) {
+            store.removeStructuredDraft(userId, previous)
+            original = null
+        }
+        if (draft == null && original != null) {
+            if (original.uploadPending) throw invalid("Hay un registro anterior sin confirmar. Conéctate para recuperarlo.")
+            draft = original.copy(obligationId = obligationId, idempotencyKey = "offline-${UUID.randomUUID()}")
+            access.drafts.saveOfflineStructuredDraft(userId, obligationId, draft)
+            store.removeStructuredDraft(userId, original)
+        }
+        mutable.value = mutable.value.copy(flow = context.snapshot.flow, requirement = requirement, flowConfirmed = false,
+            localMode = true, localCanEdit = context.editable, localEvidence = queued, draft = draft,
+            submissionPending = !context.editable, sessionExpired = false, error = context.reason)
         return requirement
     }
 
@@ -208,7 +294,10 @@ class StructuredEvidenceViewModel(
     fun discard() {
         if (mutable.value.busy || mutable.value.draft?.uploadPending == true) return
         perform {
-            mutable.value.draft?.let { store.removeStructuredDraft(userId, it) }
+            mutable.value.draft?.let {
+                if (it.obligationId != null) requireNotNull(offline).drafts.removeOfflineStructuredDraft(userId, obligationId, requirementId)
+                else store.removeStructuredDraft(userId, it)
+            }
             mutable.value = mutable.value.copy(draft = null)
         }
     }
@@ -225,10 +314,27 @@ class StructuredEvidenceViewModel(
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
                     val failure = error as? OperationsFailure
+                    if (failure?.cause is IOException && offline != null) {
+                        try {
+                            loadLocalRequirement()
+                            mutable.value = mutable.value.copy(error = "Sin conexión. La captura se conserva; puedes guardarla en este dispositivo.")
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            mutable.value = mutable.value.copy(localCanEdit = false, flowConfirmed = false,
+                                error = "No se pudo recuperar la captura local. Los registros pendientes se conservan; vuelve a intentarlo.")
+                        }
+                        return@withLock
+                    }
                     val denied = failure?.kind in setOf(OperationsFailureKind.FORBIDDEN, OperationsFailureKind.UNAUTHENTICATED,
                         OperationsFailureKind.NOT_FOUND)
+                    if (failure?.kind in setOf(OperationsFailureKind.FORBIDDEN, OperationsFailureKind.UNAUTHENTICATED)) {
+                        try { offline?.invalidateAccess() }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { /* Se bloquea el acceso aunque falle el almacenamiento. */ }
+                    }
                     mutable.value = mutable.value.copy(error = failure?.message ?: "No se pudo consultar o preparar la evidencia.",
                         sessionExpired = failure?.kind == OperationsFailureKind.UNAUTHENTICATED,
+                        localCanEdit = if (denied) false else mutable.value.localCanEdit,
                         flowConfirmed = if (denied || failure == null || failure.kind in setOf(
                             OperationsFailureKind.SERVER, OperationsFailureKind.UNKNOWN)) false else mutable.value.flowConfirmed,
                         flow = if (denied) null else mutable.value.flow,

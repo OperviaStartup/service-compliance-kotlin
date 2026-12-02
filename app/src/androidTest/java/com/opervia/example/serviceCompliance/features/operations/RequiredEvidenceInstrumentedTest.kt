@@ -85,10 +85,11 @@ class RequiredEvidenceInstrumentedTest {
         try {
             store.saveStructuredDraft(userId, draft)
             val reopened = LocalFieldOperationsStore(context)
-            assertEquals(draft, reopened.structuredDraft(userId, draft.executionId, draft.requirementId))
-            assertNull(reopened.structuredDraft(userId + 1, draft.executionId, draft.requirementId))
-            assertNull(reopened.structuredDraft(userId, draft.executionId + 1, draft.requirementId))
-            assertNull(reopened.structuredDraft(userId, draft.executionId, draft.requirementId + 1))
+            val executionId = requireNotNull(draft.executionId)
+            assertEquals(draft, reopened.structuredDraft(userId, executionId, draft.requirementId))
+            assertNull(reopened.structuredDraft(userId + 1, executionId, draft.requirementId))
+            assertNull(reopened.structuredDraft(userId, executionId + 1, draft.requirementId))
+            assertNull(reopened.structuredDraft(userId, executionId, draft.requirementId + 1))
         } finally { store.removeStructuredDraft(userId, draft) }
     }
 }

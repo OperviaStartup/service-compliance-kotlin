@@ -51,6 +51,30 @@ class ObligationDetailRepositoryTest {
     }
 
     @Test
+    fun typedRequirementsAreDownloadedBeforeExecutionWithTheirConstraintsAndServerIds() = runBlocking {
+        responseBody = detailJson().put("evidenceRequirements", JSONArray("""[
+            {"id":904,"type":"SIGNATURE","required":false,"minimumCount":0,"maximumCount":1,"position":4,"constraints":{"signerLabel":"Operario"}},
+            {"id":901,"type":"PHOTO","required":true,"minimumCount":1,"maximumCount":2,"position":1,"constraints":{"requireGeolocation":"true"}},
+            {"id":903,"type":"LOCATION","required":true,"minimumCount":1,"maximumCount":1,"position":3,"constraints":{"maxAccuracyMeters":"20"}},
+            {"id":902,"type":"QR_CODE","required":true,"minimumCount":1,"maximumCount":1,"position":2,"constraints":{"expectedPrefix":"OPER-"}}
+        ]""")).toString()
+        val requirements = requireNotNull(repository.obligationDetail(120).evidenceRequirements)
+        assertEquals(listOf(901L, 902L, 903L, 904L), requirements.map { it.id })
+        assertEquals("OPER-", requirements[1].constraints["expectedPrefix"])
+        assertEquals(2, requirements[0].maximumCount)
+        assertTrue(requirements.all { it.evidence.isEmpty() })
+        assertEquals(listOf("GET /api/v1/obligations/120"), requests.toList())
+    }
+
+    @Test
+    fun oldServerMissingTypedRequirementsRemainsUnknownRatherThanConfirmedEmpty() = runBlocking {
+        responseBody = detailJson().toString()
+        assertNull(repository.obligationDetail(120).evidenceRequirements)
+        responseBody = detailJson().put("evidenceRequirements", JSONArray()).toString()
+        assertEquals(emptyList<Any>(), repository.obligationDetail(120).evidenceRequirements)
+    }
+
+    @Test
     fun detailUsesSelectedIdWithoutReloadingTheList() = runBlocking {
         responseBody = detailJson().toString()
 
