@@ -6,7 +6,8 @@ data class ObligationDetail(
     val startsAt: String?,
     val timezone: String,
     val steps: List<ObligationStep>,
-    val photoRequirements: List<ObligationPhotoRequirement>
+    val photoRequirements: List<ObligationPhotoRequirement>,
+    val evidenceRequirements: List<ExecutionEvidenceRequirement>? = null
 )
 
 data class ObligationStep(

@@ -33,9 +33,12 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.AssignmentTurnedIn
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -96,7 +99,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class TaskFilter { TODAY, PENDING, COMPLETED }
+private enum class TaskFilter { TODAY, PENDING, OVERDUE, COMPLETED }
 private enum class AppSection { HOME, WORK, HISTORY, PROFILE, SYNC }
 
 @Composable
@@ -108,13 +111,15 @@ internal fun FieldTasksScreen(
     onOpenObligation: (Long) -> Unit,
     onLogout: () -> Unit,
     onSynchronize: (List<ExecutionRecord>) -> Unit,
-    historyContent: @Composable () -> Unit
+    historyContent: @Composable () -> Unit,
+    unreadCount: Long = 0,
+    followUpContent: (@Composable (onClose: () -> Unit, onOpenSynchronization: () -> Unit) -> Unit)? = null
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.refresh() }
     FieldTasksContent(
         state, fullName, executionHistory, localHistoryWarning, onOpenObligation, onLogout,
-        onSynchronize, model::refresh, historyContent
+        onSynchronize, model::refresh, historyContent, unreadCount, followUpContent
     )
 }
 
@@ -128,22 +133,49 @@ internal fun FieldTasksContent(
     onLogout: () -> Unit,
     onSynchronize: (List<ExecutionRecord>) -> Unit,
     onRefresh: () -> Unit,
-    historyContent: @Composable () -> Unit
+    historyContent: @Composable () -> Unit,
+    unreadCount: Long = 0,
+    followUpContent: (@Composable (onClose: () -> Unit, onOpenSynchronization: () -> Unit) -> Unit)? = null,
+    now: Instant = Instant.now()
 ) {
     var filter by rememberSaveable { mutableStateOf(TaskFilter.TODAY) }
     var section by rememberSaveable { mutableStateOf(AppSection.HOME) }
+    var followUpOpen by rememberSaveable { mutableStateOf(false) }
     val locallyCompletedIds = executionHistory.filter { it.result == ExecutionResult.COMPLETED }.map { it.obligationId }.toSet()
-    val completed = state.obligations.filter { it.status in completedStatuses || it.id in locallyCompletedIds }
-    val pending = state.obligations.filter { it.status !in completedStatuses && it.id !in locallyCompletedIds }
-    val shown = when (if (section == AppSection.HOME) TaskFilter.TODAY else filter) {
-        TaskFilter.TODAY -> state.obligations.filter {
-            it.id !in locallyCompletedIds && (it.status == "IN_PROGRESS" || isDueToday(it.dueAt))
+    val obligations = state.obligations.map {
+        when {
+            it.id in locallyCompletedIds -> it.copy(status = "SUBMITTED")
+            isOverdueForDisplay(it, now) -> it.copy(status = "OVERDUE")
+            else -> it
+        }
+    }
+    val completed = obligations.filter { it.status in completedStatuses || it.id in locallyCompletedIds }
+    val unfinished = obligations.filter { it.status !in completedStatuses && it.id !in locallyCompletedIds }
+    val overdue = unfinished.filter { it.status == "OVERDUE" }
+    val pending = unfinished.filter { it.status != "OVERDUE" }
+    val activeFilter = if (section == AppSection.HOME) TaskFilter.TODAY else filter
+    val shown = when (activeFilter) {
+        TaskFilter.TODAY -> obligations.filter {
+            it.id !in locallyCompletedIds && it.status != "OVERDUE" &&
+                (it.status == "IN_PROGRESS" || isDueToday(it.dueAt, now))
         }
         TaskFilter.PENDING -> pending
+        TaskFilter.OVERDUE -> overdue
         TaskFilter.COMPLETED -> completed
     }
 
     FieldTheme {
+        if (followUpOpen && followUpContent != null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                followUpContent(
+                    { followUpOpen = false },
+                    {
+                        followUpOpen = false
+                        section = AppSection.SYNC
+                    }
+                )
+            }
+        } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Scaffold(
                 modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
@@ -195,6 +227,26 @@ internal fun FieldTasksContent(
                                 else -> ""
                             }, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         }
+                        if (followUpContent != null) {
+                            IconButton(onClick = { followUpOpen = true }) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadCount > 0) {
+                                            Badge {
+                                                Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Notifications,
+                                        contentDescription = "Avisos",
+                                        tint = FieldBlue,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                        }
                         IconButton(onClick = { section = AppSection.SYNC }) {
                             Icon(Icons.Filled.CloudSync, contentDescription = "Centro de sincronización", tint = FieldBlue, modifier = Modifier.size(28.dp))
                         }
@@ -242,6 +294,7 @@ internal fun FieldTasksContent(
                                 )
                                 FilterChip(filter == TaskFilter.TODAY, { filter = TaskFilter.TODAY }, label = { Text("Hoy") }, shape = CircleShape, colors = chipColors)
                                 FilterChip(filter == TaskFilter.PENDING, { filter = TaskFilter.PENDING }, label = { Text("Pendientes ${pending.size}") }, shape = CircleShape, colors = chipColors)
+                                FilterChip(filter == TaskFilter.OVERDUE, { filter = TaskFilter.OVERDUE }, label = { Text("Vencidas ${overdue.size}") }, shape = CircleShape, colors = chipColors)
                                 FilterChip(filter == TaskFilter.COMPLETED, { filter = TaskFilter.COMPLETED }, label = { Text("Completadas ${completed.size}") }, shape = CircleShape, colors = chipColors)
                             }
                         }
@@ -251,17 +304,23 @@ internal fun FieldTasksContent(
                             SavedTasksNotice(onRetry = if (state.sessionExpired) null else onRefresh)
                         }
                         if (!state.loading && state.loaded && shown.isEmpty() &&
-                            (filter != TaskFilter.COMPLETED || completed.isEmpty()) && state.error == null) {
+                            (activeFilter != TaskFilter.COMPLETED || completed.isEmpty()) && state.error == null) {
                             FieldCard {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = FieldTeal, modifier = Modifier.size(28.dp))
                                     Column {
-                                        Text(when (filter) {
+                                        Text(when (activeFilter) {
                                             TaskFilter.TODAY -> "No hay actividades para hoy"
+                                            TaskFilter.OVERDUE -> "No hay actividades vencidas"
                                             TaskFilter.COMPLETED -> "Aún no hay actividades completadas"
                                             else -> "No hay actividades pendientes"
                                         }, fontWeight = FontWeight.SemiBold)
-                                        Text("Las obligaciones que te asignen aparecerán aquí.", style = MaterialTheme.typography.bodySmall, color = FieldMuted)
+                                        Text(
+                                            if (activeFilter == TaskFilter.OVERDUE)
+                                                "Aquí se muestran las actividades que superaron su fecha límite."
+                                            else "Las obligaciones que te asignen aparecerán aquí.",
+                                            style = MaterialTheme.typography.bodySmall, color = FieldMuted
+                                        )
                                     }
                                 }
                             }
@@ -279,7 +338,11 @@ internal fun FieldTasksContent(
                         val remainingPending = remaining.filter { it.id !in completedIds }
                         val remainingCompleted = remaining.filter { it.id in completedIds }
                         if (remainingPending.isNotEmpty()) {
-                            Text(if (section == AppSection.HOME && featured != null) "Después" else "Pendientes",
+                            Text(when {
+                                activeFilter == TaskFilter.OVERDUE -> "Vencidas"
+                                section == AppSection.HOME && featured != null -> "Después"
+                                else -> "Pendientes"
+                            },
                                 style = MaterialTheme.typography.titleLarge)
                             ActivityList(remainingPending, onOpenObligation)
                         }
@@ -295,6 +358,7 @@ internal fun FieldTasksContent(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -432,6 +496,9 @@ private fun ActivityList(obligations: List<AssignedObligation>, onOpen: (Long) -
                 IconTile(FieldSymbol.Clock)
                 Column(Modifier.weight(1f)) {
                     Text(obligation.title, style = MaterialTheme.typography.titleSmall)
+                    if (obligation.status == "OVERDUE") {
+                        StatusPill("Vencida", warning = true)
+                    }
                     Text(obligation.siteName, style = MaterialTheme.typography.bodySmall, color = FieldMuted)
                     if (obligation.dueAt.isNotBlank()) {
                         Text(dateLabel(obligation.dueAt), style = MaterialTheme.typography.bodySmall, color = FieldMuted)
@@ -445,11 +512,18 @@ private fun ActivityList(obligations: List<AssignedObligation>, onOpen: (Long) -
 
 private val completedStatuses = setOf("SUBMITTED", "COMPLETED")
 
-private fun isDueToday(value: String): Boolean {
+internal fun isOverdueForDisplay(obligation: AssignedObligation, now: Instant): Boolean {
+    if (obligation.status in completedStatuses) return false
+    if (obligation.status == "OVERDUE") return true
+    val deadline = runCatching { Instant.parse(obligation.dueAt) }.getOrNull() ?: return false
+    return !now.isBefore(deadline)
+}
+
+private fun isDueToday(value: String, now: Instant): Boolean {
     if (value.isBlank()) return false
     val lima = ZoneId.of("America/Lima")
     val dueDate = runCatching { Instant.parse(value).atZone(lima).toLocalDate() }
         .recoverCatching { OffsetDateTime.parse(value).atZoneSameInstant(lima).toLocalDate() }
         .getOrNull()
-    return dueDate == LocalDate.now(lima)
+    return dueDate == now.atZone(lima).toLocalDate()
 }

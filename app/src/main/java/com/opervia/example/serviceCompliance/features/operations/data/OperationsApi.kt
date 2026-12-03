@@ -3,6 +3,7 @@ package com.opervia.example.serviceCompliance.features.operations.data
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Multipart
@@ -16,6 +17,10 @@ import retrofit2.http.Path
 
 /** Retrofit endpoints currently supported by the field-operation API. */
 internal interface OperationsApi {
+    @Multipart
+    @POST("api/v1/sync/batches")
+    suspend fun synchronizeBatch(@Part("manifest") manifest: RequestBody,
+                                 @Part files: List<MultipartBody.Part>): com.opervia.example.serviceCompliance.features.operations.domain.model.OfflineSyncResponse
     @GET("api/v1/executions")
     suspend fun executionHistory(
         @Query("fromDate") fromDate: String,
@@ -112,6 +117,48 @@ internal interface OperationsApi {
         @Path("id") executionId: Long,
         @Body request: AddEvidenceRequest
     ): EvidenceDto
+
+    @GET("api/v1/corrective-actions/{actionId}")
+    suspend fun correctiveAction(@Path("actionId") actionId: Long): CorrectiveActionDto
+
+    @GET("api/v1/corrective-actions/{actionId}/attention-submissions")
+    suspend fun correctiveSubmissions(@Path("actionId") actionId: Long): List<CorrectiveAttentionSubmissionDto>
+
+    @Multipart
+    @POST("api/v1/corrective-actions/{actionId}/attention-submissions")
+    suspend fun submitCorrectiveAttention(
+        @Path("actionId") actionId: Long,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Part("command") command: RequestBody,
+        @Part files: List<MultipartBody.Part>
+    ): CorrectiveAttentionSubmissionDto
+
+    @Streaming
+    @GET("api/v1/corrective-actions/{actionId}/evidence/{evidenceId}/content")
+    suspend fun correctiveEvidenceContent(
+        @Path("actionId") actionId: Long,
+        @Path("evidenceId") evidenceId: Long
+    ): ResponseBody
+
+    @GET("api/v1/notifications")
+    suspend fun notifications(
+        @Query("type") types: List<String>?,
+        @Query("read") read: Boolean?,
+        @Query("cursor") cursor: String?,
+        @Query("limit") limit: Int = 20
+    ): NotificationPageDto
+
+    @GET("api/v1/corrective-actions")
+    suspend fun assignedCorrectiveActions(
+        @Query("cursor") cursor: String?,
+        @Query("limit") limit: Int = 20
+    ): AssignedCorrectiveActionPageDto
+
+    @PATCH("api/v1/notifications/{notificationId}")
+    suspend fun setNotificationRead(
+        @Path("notificationId") notificationId: String,
+        @Body request: NotificationReadRequest
+    ): NotificationReadStateDto
 }
 
 internal data class AssignedObligationDto(

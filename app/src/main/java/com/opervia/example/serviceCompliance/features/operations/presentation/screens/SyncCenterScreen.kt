@@ -45,6 +45,8 @@ internal fun SyncCenterScreen(
     obligations: List<AssignedObligation>,
     onSynchronize: () -> Unit
 ) {
+    val confirmedRecords = state.syncConfirmedRecords ?: records
+    val summary = state.syncSummary
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Centro de sincronización", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Surface(color = Color(0xFFE4F5F2), shape = RoundedCornerShape(12.dp)) {
@@ -53,7 +55,7 @@ internal fun SyncCenterScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Conectividad con el servidor", fontWeight = FontWeight.SemiBold)
                     val connectionLabel = when {
-                        state.synchronizing -> "Consultando el servidor…"
+                        state.synchronizing -> "Sincronizando con el servidor…"
                         state.syncError != null -> "No se pudo verificar"
                         state.lastSyncAt != null -> "Disponible al consultar"
                         else -> "Aún no verificada"
@@ -68,7 +70,7 @@ internal fun SyncCenterScreen(
         Button(onClick = onSynchronize, enabled = !state.synchronizing, modifier = Modifier.fillMaxWidth()) {
             if (state.synchronizing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
             else Icon(Icons.Filled.Sync, contentDescription = null)
-            Text(if (state.synchronizing) "  Verificando…" else "  Sincronizar ahora")
+            Text(if (state.synchronizing) "  Sincronizando…" else "  Sincronizar ahora")
         }
         state.syncError?.let { message ->
             Surface(color = Color(0xFFFFEEEE), shape = RoundedCornerShape(10.dp)) {
@@ -85,16 +87,20 @@ internal fun SyncCenterScreen(
         FieldCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.Refresh, contentDescription = null, tint = FieldBlue)
-                Text("Pendientes por enviar: 0", fontWeight = FontWeight.Bold)
+                Text(if (state.syncQueueReady) "Pendientes por enviar: ${summary.pending}" else "Consultando cola guardada…", fontWeight = FontWeight.Bold)
             }
-            Text("No hay cola sin conexión en esta versión. Las ejecuciones se envían directamente al servidor.",
+            Text(if (!state.syncQueueReady) "Espera a consultar las operaciones guardadas en este dispositivo."
+                else "${summary.retryable} pendientes de reintento · ${summary.attention} requieren revisión · ${summary.confirmed} operaciones confirmadas",
                 style = MaterialTheme.typography.bodySmall, color = FieldMuted)
+            if (summary.awaitingReconciliation > 0) Text("${summary.awaitingReconciliation} confirmadas por el servidor, actualizando el avance guardado.",
+                style = MaterialTheme.typography.bodySmall, color = FieldMuted)
+            summary.codes.forEach { code -> Text(syncMessage(code), style = MaterialTheme.typography.bodySmall, color = FieldMuted) }
         }
-        Text("Confirmados durante esta sesión (${records.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        if (records.isEmpty()) {
+        Text("Confirmados en este dispositivo (${confirmedRecords.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        if (confirmedRecords.isEmpty()) {
             FieldCard { Text("Aún no hay registros enviados desde esta sesión.", color = FieldMuted) }
         } else {
-            records.forEach { record ->
+            confirmedRecords.forEach { record ->
                 val title = obligations.firstOrNull { it.id == record.obligationId }?.title ?: "Actividad #${record.obligationId}"
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(2.dp)) {
@@ -109,6 +115,17 @@ internal fun SyncCenterScreen(
                 }
             }
         }
-        InfoNote("La API no ofrece una cola local ni claves de idempotencia. La acción verifica los registros ya aceptados y actualiza las obligaciones; no reenvía operaciones.")
+        InfoNote("La cola se sincroniza al recuperar conexión. Solo la confirmación del servidor retira el trabajo pendiente; los errores conservan sus datos y archivos. Un envío confirmado sigue pendiente de la revisión del supervisor.")
     }
+}
+
+private fun syncMessage(code: String): String = when (code) {
+    "OBLIGATION_OVERDUE" -> "Una actividad venció antes de recibir confirmación. Su trabajo local se conserva para revisión."
+    "VERSION_CONFLICT" -> "El avance del servidor cambió. Revisa el conflicto antes de volver a modificar la actividad."
+    "LOCAL_AUTH_REQUIRED" -> "Inicia sesión con la cuenta propietaria para continuar la sincronización."
+    "LOCAL_FILE_INVALID" -> "Una evidencia local falta o cambió. Sus datos se conservan y requieren revisión."
+    "FORBIDDEN", "RESOURCE_NOT_FOUND", "DEPENDENCY_REQUIRES_ATTENTION", "LOCAL_HTTP_REJECTED", "IDEMPOTENCY_KEY_MISMATCH" ->
+        "Hay operaciones que requieren revisión antes de continuar. El trabajo local se conserva."
+    "LOCAL_REQUEST_PENDING" -> "Hay operaciones esperando confirmación del servidor."
+    else -> "Hay operaciones sin confirmar. Se reintentará cuando haya conexión disponible."
 }

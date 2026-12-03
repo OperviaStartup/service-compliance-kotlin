@@ -3,6 +3,8 @@ package com.opervia.example.serviceCompliance.features.operations.presentation.v
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.opervia.example.serviceCompliance.features.operations.data.photoChecksum
+import com.opervia.example.serviceCompliance.features.operations.data.offline.OfflineEvidenceAccess
+import java.io.IOException
 import com.opervia.example.serviceCompliance.features.operations.domain.model.*
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.*
 import kotlinx.coroutines.CancellationException
@@ -30,11 +32,14 @@ data class PhotoState(
     val busy: Boolean = false,
     val sessionExpired: Boolean = false,
     val accessDenied: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val localMode: Boolean = false,
+    val localCanEdit: Boolean = false,
+    val localQueuedOperationId: UUID? = null
 ) {
-    val canCapture: Boolean get() = flowConfirmed && flow?.canEdit == true &&
-        evidenceId == null && !busy && !sessionExpired && !submissionPending && draft?.uploadPending != true
-    val canUpload: Boolean get() = !busy && !sessionExpired && !accessDenied && evidenceId == null &&
+    val canCapture: Boolean get() = (if (localMode) localCanEdit else flowConfirmed && flow?.canEdit == true) && localQueuedOperationId == null &&
+        evidenceId == null && !busy && !sessionExpired && !accessDenied && !submissionPending && draft?.uploadPending != true
+    val canUpload: Boolean get() = !busy && !sessionExpired && !accessDenied && evidenceId == null && localQueuedOperationId == null &&
         (draft?.uploadPending == true || (canCapture && draft?.checksum != null &&
             (!requiresLocation || draft.location != null)))
 }
@@ -50,7 +55,9 @@ class PhotoViewModel(
     private val requirementId: Long,
     private val requestedEvidenceId: Long? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val evidenceType: EvidenceType = EvidenceType.PHOTO
+    private val evidenceType: EvidenceType = EvidenceType.PHOTO,
+    private val offline: OfflineEvidenceAccess? = null,
+    private val requestedLocalOperationId: UUID? = null
 ) : ViewModel() {
     private val mutable = MutableStateFlow(PhotoState())
     val state = mutable.asStateFlow()
@@ -65,6 +72,8 @@ class PhotoViewModel(
 
     fun refresh() = perform {
         mutable.value = mutable.value.copy(flowConfirmed = false)
+        if (useLocal()) { loadLocal(); return@perform }
+        try {
         val flow = currentFlow()
         val draft = store.photoDraft(userId, flow.id, kind, requirementId)
         mutable.value = mutable.value.copy(draft = draft)
@@ -87,6 +96,96 @@ class PhotoViewModel(
             val file = withContext(ioDispatcher) { files.file(userId, draft) }
             if (file.isFile && file.length() > 0) inspectDraft(draft)
         }
+        } catch (failure: OperationsFailure) {
+            if (failure.cause !is IOException || offline == null) throw failure
+            loadLocal()
+        }
+    }
+
+    private suspend fun useLocal(): Boolean = offline?.let {
+        mutable.value.localMode || requestedLocalOperationId != null || it.preferLocal() ||
+            it.drafts.offlinePhotoDraft(userId, obligationId, kind, requirementId) != null
+    } ?: false
+
+    private suspend fun loadLocal() {
+        val access = requireNotNull(offline)
+        val context = access.load()
+        val flow = context.snapshot.flow
+        var draft = access.drafts.offlinePhotoDraft(userId, obligationId, kind, requirementId)
+        val queued = context.evidence(kind, requirementId)
+        val archived = requestedLocalOperationId?.let { access.confirmedCapture(it) }?.also { capture ->
+            require((if (kind == PhotoKind.PHOTO_REQUIREMENT) capture.operation.photoRequirementId else capture.operation.evidenceRequirementId) == requirementId)
+        }
+        val target = if (kind == PhotoKind.EVIDENCE_REQUIREMENT) context.requirement(requirementId, evidenceType) else null
+        val photo = if (kind == PhotoKind.PHOTO_REQUIREMENT) {
+            context.snapshot.detail.photoRequirements.firstOrNull { it.id == requirementId }
+                ?: throw unavailable("El requisito no pertenece a esta actividad.")
+        } else null
+        val confirmedId = archived?.sync?.resourceId ?: if (kind == PhotoKind.PHOTO_REQUIREMENT) flow?.photoRequirements?.firstOrNull { it.id == requirementId }?.evidenceId
+            else requestedEvidenceId ?: if (target != null && target.evidence.size >= target.maximumCount) target.evidence.firstOrNull()?.id else null
+        if (requestedEvidenceId != null && (if (kind == PhotoKind.PHOTO_REQUIREMENT) confirmedId != requestedEvidenceId
+                else target?.evidence?.none { it.id == requestedEvidenceId } != false)) throw unavailable("La evidencia no pertenece a este requisito.")
+        if (archived != null) require(if (kind == PhotoKind.PHOTO_REQUIREMENT) flow?.photoRequirements?.any { it.id == requirementId && it.evidenceId == confirmedId } == true
+            else target?.evidence?.any { it.id == confirmedId } == true)
+        val selected = archived ?: requestedLocalOperationId?.let { id -> queued.firstOrNull { it.operation.clientOperationId == id }
+            ?: throw unavailable("La captura local no pertenece a esta actividad y requisito.") }
+            ?: draft?.takeIf { it.uploadPending }?.let { value ->
+                queued.firstOrNull { "offline-${it.operation.clientOperationId}" == value.idempotencyKey }
+            } ?: queued.firstOrNull()?.takeIf { kind == PhotoKind.PHOTO_REQUIREMENT || (target != null && target.evidence.size + queued.size >= target.maximumCount) }
+        var onlineDraft = flow?.let { store.photoDraft(userId, it.id, kind, requirementId) }
+        val original = onlineDraft
+        if (original != null && !original.uploadPending && original.checksum != null &&
+            ((draft?.checksum == original.checksum && draft.capturedAt == original.capturedAt) ||
+                queued.any { it.file?.checksum == original.checksum && it.operation.capturedAt == original.capturedAt })) {
+            // Recupera una conversión interrumpida sin volver a encolar los mismos bytes.
+            store.removePhotoDraft(userId, original)
+            withContext(ioDispatcher) { files.discard(userId, original) }
+            onlineDraft = null
+        }
+        if (onlineDraft?.uploadPending == true && draft == null && selected == null) {
+            throw unavailable("Hay una subida anterior sin confirmar. Conéctate para recuperar esa misma solicitud.")
+        }
+        if (draft == null && selected == null && onlineDraft != null && confirmedId == null) {
+            val image = withContext(ioDispatcher) { files.inspect(userId, onlineDraft) }
+            val name = withContext(ioDispatcher) { files.createOffline(userId, obligationId) }
+            val copied = onlineDraft.copy(fileName = name, obligationId = obligationId, idempotencyKey = "offline-${UUID.randomUUID()}")
+            withContext(ioDispatcher) { files.file(userId, copied).writeBytes(image.bytes) }
+            access.drafts.saveOfflinePhotoDraft(userId, obligationId, copied)
+            store.removePhotoDraft(userId, onlineDraft)
+            withContext(ioDispatcher) { files.discard(userId, onlineDraft) }
+            draft = copied
+        }
+        if (selected != null) {
+            if (draft?.idempotencyKey == "offline-${selected.operation.clientOperationId}") {
+                access.drafts.removeOfflinePhotoDraft(userId, obligationId, kind, requirementId)
+            }
+            val file = requireNotNull(selected.file)
+            require(file.relativePath == "user-$userId/obligation-$obligationId/${file.relativePath.substringAfterLast('/')}" )
+            draft = PhotoDraft(flow?.id, requirementId, kind, file.relativePath.substringAfterLast('/'),
+                "offline-${selected.operation.clientOperationId}", selected.operation.capturedAt, file.contentType,
+                file.checksum, selected.operation.latitude?.let { lat -> PhotoLocation(lat, requireNotNull(selected.operation.longitude),
+                    requireNotNull(selected.operation.accuracyMeters)) }, selected.operation.expectedVersion, true, obligationId)
+        }
+        val maximum = target?.maximumCount ?: 1
+        val confirmedCount = target?.evidence?.size ?: if (confirmedId == null) 0 else 1
+        mutable.value = mutable.value.copy(flow = flow, flowConfirmed = false, localMode = true,
+            localCanEdit = context.editable && confirmedCount + queued.size < maximum && requestedLocalOperationId == null,
+            localQueuedOperationId = selected?.takeUnless { it.sync?.reconciled == true }?.operation?.clientOperationId, draft = draft, evidenceId = confirmedId,
+            title = photo?.title ?: if (evidenceType == EvidenceType.SIGNATURE) "Firma de la actividad" else "Fotografía de la actividad",
+            description = photo?.description, requiresLocation = target?.constraints?.get("requireGeolocation").toBoolean(),
+            submissionPending = !context.editable, preview = null, sessionExpired = false, accessDenied = false,
+            error = if (confirmedId != null && selected != null) null else context.reason ?:
+                if (confirmedId != null) "La imagen está registrada en el servidor; conéctate para consultarla." else null)
+        val restored = draft
+        if (restored?.checksum != null) {
+            val image = withContext(ioDispatcher) { files.inspect(userId, restored) }
+            if (image.checksum != restored.checksum) throw unavailable("El archivo guardado cambió. Conservamos el registro para revisión.")
+            validateImage(image)
+            mutable.value = mutable.value.copy(preview = image.bytes)
+        } else if (restored != null && !restored.uploadPending) {
+            val imageFile = withContext(ioDispatcher) { files.file(userId, restored) }
+            if (imageFile.isFile && imageFile.length() > 0) inspectDraft(restored)
+        }
     }
 
     private suspend fun currentFlow(): ExecutionFlow {
@@ -95,6 +194,7 @@ class PhotoViewModel(
         if (flow.operatorId != userId || flow.obligationId != obligationId) {
             throw OperationsFailure(OperationsFailureKind.FORBIDDEN, "La fotografía no corresponde a tu asignación.")
         }
+        offline?.confirmFlow(flow)
         val pending = store.hasPendingSubmission(userId, obligationId)
         if (kind == PhotoKind.PHOTO_REQUIREMENT) {
             val target = flow.photoRequirements.firstOrNull { it.id == requirementId }
@@ -121,6 +221,18 @@ class PhotoViewModel(
     fun prepareCapture(onReady: (File) -> Unit) {
         if (!mutable.value.canCapture) return
         perform {
+            if (useLocal()) {
+                loadLocal()
+                if (!mutable.value.localCanEdit || mutable.value.draft?.uploadPending == true) throw unavailable("La actividad no admite otra captura local.")
+                val previous = mutable.value.draft
+                val name = withContext(ioDispatcher) { files.createOffline(userId, obligationId) }
+                val draft = PhotoDraft(mutable.value.flow?.id, requirementId, kind, name, "offline-${UUID.randomUUID()}", obligationId = obligationId)
+                requireNotNull(offline).drafts.saveOfflinePhotoDraft(userId, obligationId, draft)
+                mutable.value = mutable.value.copy(draft = draft, preview = null)
+                previous?.let { withContext(ioDispatcher) { files.discard(userId, it) } }
+                onReady(withContext(ioDispatcher) { files.file(userId, draft) })
+                return@perform
+            }
             val flow = currentFlow()
             if (!flow.canEdit || mutable.value.evidenceId != null || mutable.value.submissionPending) throw unavailable("La actividad no admite otra fotografía.")
             val previous = mutable.value.draft
@@ -135,6 +247,17 @@ class PhotoViewModel(
     }
 
     fun captureReturned(success: Boolean, failureMessage: String? = null) = perform(queue = true) {
+        if (mutable.value.localMode) {
+            val access = requireNotNull(offline)
+            val draft = access.drafts.offlinePhotoDraft(userId, obligationId, kind, requirementId) ?: return@perform
+            if (draft.uploadPending) return@perform
+            if (success) inspectDraft(draft) else {
+                access.drafts.removeOfflinePhotoDraft(userId, obligationId, kind, requirementId)
+                withContext(ioDispatcher) { files.discard(userId, draft) }
+                mutable.value = mutable.value.copy(draft = null, preview = null, error = failureMessage)
+            }
+            return@perform
+        }
         val flow = mutable.value.flow ?: currentFlow()
         val draft = store.photoDraft(userId, flow.id, kind, requirementId) ?: return@perform
         if (draft.uploadPending) return@perform
@@ -153,13 +276,28 @@ class PhotoViewModel(
         validateImage(photo)
         val inspected = draft.copy(contentType = photo.contentType, checksum = photo.checksum,
             capturedAt = draft.capturedAt ?: photo.capturedAt)
-        store.savePhotoDraft(userId, inspected)
+        if (inspected.obligationId != null) requireNotNull(offline).drafts.saveOfflinePhotoDraft(userId, obligationId, inspected)
+        else store.savePhotoDraft(userId, inspected)
         mutable.value = mutable.value.copy(draft = inspected, preview = photo.bytes)
     }
 
     fun saveSignature(bytes: ByteArray) {
         if (!mutable.value.canCapture || evidenceType != EvidenceType.SIGNATURE) return
         perform {
+            if (useLocal()) {
+                loadLocal()
+                if (!mutable.value.localCanEdit || mutable.value.draft?.uploadPending == true) throw unavailable("La actividad no admite otra firma local.")
+                if (bytes.isEmpty() || bytes.size > MAX_SIGNATURE_BYTES) throw unavailable("La firma debe ser PNG de hasta 1 MB.")
+                val previous = mutable.value.draft
+                val name = withContext(ioDispatcher) { files.createOffline(userId, obligationId) }
+                val draft = PhotoDraft(mutable.value.flow?.id, requirementId, kind, name, "offline-${UUID.randomUUID()}", obligationId = obligationId)
+                requireNotNull(offline).drafts.saveOfflinePhotoDraft(userId, obligationId, draft)
+                mutable.value = mutable.value.copy(draft = draft, preview = null)
+                withContext(ioDispatcher) { files.file(userId, draft).writeBytes(bytes) }
+                inspectDraft(draft)
+                previous?.let { withContext(ioDispatcher) { files.discard(userId, it) } }
+                return@perform
+            }
             val flow = currentFlow()
             if (!flow.canEdit || mutable.value.evidenceId != null || mutable.value.submissionPending) {
                 throw unavailable("La actividad no admite otra firma.")
@@ -190,7 +328,8 @@ class PhotoViewModel(
             val point = location.current()
             require(point.latitude in -90.0..90.0 && point.longitude in -180.0..180.0 && point.accuracyMeters > 0)
             val updated = draft.copy(location = point)
-            store.savePhotoDraft(userId, updated)
+            if (updated.obligationId != null) requireNotNull(offline).drafts.saveOfflinePhotoDraft(userId, obligationId, updated)
+            else store.savePhotoDraft(userId, updated)
             mutable.value = mutable.value.copy(draft = updated)
         }
     }
@@ -198,6 +337,34 @@ class PhotoViewModel(
     fun upload() {
         if (!mutable.value.canUpload) return
         perform {
+            if (useLocal()) {
+                loadLocal()
+                var localDraft = mutable.value.draft ?: return@perform
+                if (mutable.value.localQueuedOperationId != null) return@perform
+                if (!mutable.value.localCanEdit && !localDraft.uploadPending) throw unavailable("La actividad ya no admite nuevas fotografías.")
+                val image = withContext(ioDispatcher) { files.inspect(userId, localDraft) }
+                validateImage(image)
+                if (image.checksum != localDraft.checksum) throw unavailable("El archivo cambió; no se guardarán otros bytes con la misma solicitud.")
+                val access = requireNotNull(offline)
+                localDraft = localDraft.copy(uploadPending = true)
+                access.drafts.saveOfflinePhotoDraft(userId, obligationId, localDraft)
+                mutable.value = mutable.value.copy(draft = localDraft)
+                val capture = OfflineEvidenceCapture(access.operationId(localDraft.idempotencyKey), kind, requirementId, evidenceType,
+                    requireNotNull(localDraft.capturedAt), location = localDraft.location,
+                    file = OfflineFileReference("user-$userId/obligation-$obligationId/${localDraft.fileName}", evidenceType,
+                        image.contentType, image.checksum, image.bytes.size.toLong()))
+                val saved = try { access.save(capture) } catch (failure: IllegalArgumentException) {
+                    if (access.load().queued.none { it.operation.clientOperationId == capture.operationId }) {
+                        val rejected = localDraft.copy(uploadPending = false)
+                        access.drafts.saveOfflinePhotoDraft(userId, obligationId, rejected)
+                        mutable.value = mutable.value.copy(draft = rejected)
+                    }
+                    throw unavailable(failure.message ?: "Revisa la fotografía antes de guardarla.")
+                }
+                mutable.value = mutable.value.copy(localQueuedOperationId = saved.operation.clientOperationId, localCanEdit = false)
+                access.drafts.removeOfflinePhotoDraft(userId, obligationId, kind, requirementId)
+                return@perform
+            }
             var draft = mutable.value.draft ?: return@perform
             val flow = currentFlow()
             val already = findUploadedDraft(flow, draft)
@@ -277,7 +444,8 @@ class PhotoViewModel(
         val draft = mutable.value.draft ?: return
         if (draft.uploadPending || mutable.value.busy) return
         perform {
-            store.removePhotoDraft(userId, draft)
+            if (draft.obligationId != null) requireNotNull(offline).drafts.removeOfflinePhotoDraft(userId, obligationId, kind, requirementId)
+            else store.removePhotoDraft(userId, draft)
             withContext(ioDispatcher) { files.discard(userId, draft) }
             mutable.value = mutable.value.copy(draft = null,
                 preview = if (mutable.value.evidenceId != null) mutable.value.preview else null)
@@ -296,10 +464,27 @@ class PhotoViewModel(
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
                     val failure = error as? OperationsFailure
+                    if (failure?.cause is IOException && offline != null) {
+                        try {
+                            loadLocal()
+                            mutable.value = mutable.value.copy(error = "Sin conexión. La captura se conserva; puedes guardarla en este dispositivo.")
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            mutable.value = mutable.value.copy(localCanEdit = false, flowConfirmed = false,
+                                error = "No se pudo recuperar la captura local. Los registros pendientes se conservan; vuelve a intentarlo.")
+                        }
+                        return@withLock
+                    }
                     val denied = failure?.kind in setOf(OperationsFailureKind.FORBIDDEN, OperationsFailureKind.UNAUTHENTICATED)
+                    if (denied) {
+                        try { offline?.invalidateAccess() }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { /* Se bloquea el acceso aunque falle el almacenamiento. */ }
+                    }
                     mutable.value = mutable.value.copy(error = failure?.message ?: "No se pudo preparar o consultar la foto. Inténtalo nuevamente.",
                         sessionExpired = failure?.kind == OperationsFailureKind.UNAUTHENTICATED,
                         accessDenied = denied,
+                        localCanEdit = if (denied) false else mutable.value.localCanEdit,
                         flowConfirmed = if (denied) false else mutable.value.flowConfirmed,
                         preview = if (denied) null else mutable.value.preview)
                 } finally { mutable.value = mutable.value.copy(busy = false) }

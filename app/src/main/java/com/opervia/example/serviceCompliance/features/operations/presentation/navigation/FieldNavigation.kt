@@ -23,6 +23,8 @@ import com.opervia.example.serviceCompliance.features.operations.presentation.Ph
 import com.opervia.example.serviceCompliance.features.operations.data.LocalFieldOperationsStore
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.OperationsRepository
 import com.opervia.example.serviceCompliance.features.operations.domain.model.PhotoKind
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.OfflineOperationStore
+import java.util.UUID
 
 private const val DETAIL = "detail"
 private const val EXECUTION = "execution"
@@ -39,7 +41,8 @@ internal fun FieldNavigation(
     localStore: LocalFieldOperationsStore,
     userId: Long,
     obligationId: Long,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    offlineStore: OfflineOperationStore? = null
 ) {
     NavHost(nav, startDestination = DETAIL, modifier = modifier) {
         composable(DETAIL) {
@@ -53,40 +56,47 @@ internal fun FieldNavigation(
                 InfoNote("Actualiza para recuperar el detalle y el avance de esta actividad.")
             } else if (state.detail.startsAt != null) {
                 ExecutionProgressScreen(state, model::updateStep, model::submitFlow,
-                    onPhoto = { kind, requirementId, evidenceId ->
-                        nav.navigate("photo/${kind.name}/$requirementId?evidenceId=${evidenceId ?: -1}") { launchSingleTop = true }
+                    onPhoto = { kind, requirementId, evidenceId, localId ->
+                        nav.navigate("photo/${kind.name}/$requirementId?evidenceId=${evidenceId ?: -1}&localOperationId=${localId ?: ""}") { launchSingleTop = true }
                     }, onReport = { model.openException(); nav.navigate(EXCEPTION) { launchSingleTop = true } },
                     onStructuredEvidence = { requirementId -> nav.navigate("structured/$requirementId") { launchSingleTop = true } },
-                    onSignature = { requirementId, evidenceId ->
-                        nav.navigate("signature/$requirementId?evidenceId=${evidenceId ?: -1}") { launchSingleTop = true }
+                    onSignature = { requirementId, evidenceId, localId ->
+                        nav.navigate("signature/$requirementId?evidenceId=${evidenceId ?: -1}&localOperationId=${localId ?: ""}") { launchSingleTop = true }
                     }, onExit = onExit)
             } else {
                 ExecutionScreen(state, onSubmit = model::submit,
                     onEvidence = { nav.navigate(EVIDENCE) }, onReport = { nav.navigate(EXCEPTION) }, onExit = onExit)
             }
         }
-        composable("photo/{kind}/{requirementId}?evidenceId={evidenceId}", arguments = listOf(
+        composable("photo/{kind}/{requirementId}?evidenceId={evidenceId}&localOperationId={localOperationId}", arguments = listOf(
             navArgument("kind") { type = NavType.StringType },
             navArgument("requirementId") { type = NavType.LongType },
-            navArgument("evidenceId") { type = NavType.LongType; defaultValue = -1L }
+            navArgument("evidenceId") { type = NavType.LongType; defaultValue = -1L },
+            navArgument("localOperationId") { type = NavType.StringType; defaultValue = "" }
         )) { entry ->
             val arguments = requireNotNull(entry.arguments)
             val kind = PhotoKind.valueOf(requireNotNull(arguments.getString("kind")))
             PhotoEvidenceRoute(repository, localStore, userId, obligationId, kind,
                 arguments.getLong("requirementId"), arguments.getLong("evidenceId").takeIf { it > 0 },
-                onDone = { nav.popBackStack() })
+                onDone = { nav.popBackStack() }, offlineStore = offlineStore,
+                offlineMode = state.showingCachedDetail || state.localProgress != null,
+                localOperationId = arguments.getString("localOperationId")?.takeIf { it.isNotBlank() }?.let(UUID::fromString))
         }
         composable("structured/{requirementId}", arguments = listOf(navArgument("requirementId") { type = NavType.LongType })) { entry ->
             StructuredEvidenceRoute(repository, localStore, userId, obligationId,
-                requireNotNull(entry.arguments).getLong("requirementId"), onDone = { nav.popBackStack() })
+                requireNotNull(entry.arguments).getLong("requirementId"), onDone = { nav.popBackStack() },
+                offlineStore = offlineStore, offlineMode = state.showingCachedDetail || state.localProgress != null)
         }
-        composable("signature/{requirementId}?evidenceId={evidenceId}", arguments = listOf(
+        composable("signature/{requirementId}?evidenceId={evidenceId}&localOperationId={localOperationId}", arguments = listOf(
             navArgument("requirementId") { type = NavType.LongType },
-            navArgument("evidenceId") { type = NavType.LongType; defaultValue = -1L }
+            navArgument("evidenceId") { type = NavType.LongType; defaultValue = -1L },
+            navArgument("localOperationId") { type = NavType.StringType; defaultValue = "" }
         )) { entry ->
             val arguments = requireNotNull(entry.arguments)
             SignatureEvidenceRoute(repository, localStore, userId, obligationId,
-                arguments.getLong("requirementId"), arguments.getLong("evidenceId").takeIf { it > 0 }, onDone = { nav.popBackStack() })
+                arguments.getLong("requirementId"), arguments.getLong("evidenceId").takeIf { it > 0 }, onDone = { nav.popBackStack() },
+                offlineStore = offlineStore, offlineMode = state.showingCachedDetail || state.localProgress != null,
+                localOperationId = arguments.getString("localOperationId")?.takeIf { it.isNotBlank() }?.let(UUID::fromString))
         }
         composable(EXCEPTION) {
             LaunchedEffect(Unit) { model.refreshAfterEvidence() }

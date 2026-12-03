@@ -18,20 +18,26 @@ import com.opervia.example.serviceCompliance.features.operations.data.AndroidQrI
 import com.opervia.example.serviceCompliance.features.operations.data.AndroidPhotoLocation
 import com.opervia.example.serviceCompliance.features.operations.data.LocalFieldOperationsStore
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.OperationsRepository
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.OfflineOperationStore
+import com.opervia.example.serviceCompliance.features.operations.data.offline.OfflineEvidenceAccess
 import com.opervia.example.serviceCompliance.features.operations.presentation.screens.StructuredEvidenceScreen
 import com.opervia.example.serviceCompliance.features.operations.presentation.viewmodel.StructuredEvidenceViewModel
 
 @Composable
 internal fun StructuredEvidenceRoute(repository: OperationsRepository, store: LocalFieldOperationsStore,
-    userId: Long, obligationId: Long, requirementId: Long, onDone: () -> Unit) {
+    userId: Long, obligationId: Long, requirementId: Long, onDone: () -> Unit,
+    offlineStore: OfflineOperationStore? = null, offlineMode: Boolean = false) {
     val context = LocalContext.current
-    val factory = remember(repository, store, userId, obligationId, requirementId) {
+    val access = remember(store, offlineStore, userId, obligationId, offlineMode) {
+        offlineStore?.let { OfflineEvidenceAccess(store, it, store, userId, obligationId, offlineMode) }
+    }
+    val factory = remember(repository, store, userId, obligationId, requirementId, access) {
         object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass == StructuredEvidenceViewModel::class.java)
                 @Suppress("UNCHECKED_CAST")
                 return StructuredEvidenceViewModel(repository, store, AndroidPhotoLocation(context),
-                    userId, obligationId, requirementId, qrImages = AndroidQrImageReader(context)) as T
+                    userId, obligationId, requirementId, qrImages = AndroidQrImageReader(context), offline = access) as T
             }
         }
     }

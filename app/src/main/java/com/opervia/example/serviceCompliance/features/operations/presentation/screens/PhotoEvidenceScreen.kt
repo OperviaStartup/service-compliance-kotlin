@@ -32,7 +32,7 @@ internal fun PhotoEvidenceScreen(
     Page(footer = {
         if (!registered) {
             if (state.draft?.checksum != null) {
-                PrimaryAction(if (state.draft.uploadPending) "Reintentar subida" else "Subir fotografía",
+                PrimaryAction(if (state.localQueuedOperationId != null) "Pendiente de sincronización" else if (state.localMode) "Guardar fotografía en dispositivo" else if (state.draft.uploadPending) "Reintentar subida" else "Subir fotografía",
                     onUpload, enabled = state.canUpload)
             }
             if (state.draft?.uploadPending != true) {
@@ -67,6 +67,8 @@ internal fun PhotoEvidenceScreen(
         }
         if (registered) {
             InfoNote("La fotografía está registrada. Puedes consultarla, pero no reemplazarla.")
+        } else if (state.localQueuedOperationId != null) {
+            InfoNote("Fotografía guardada en este dispositivo, pendiente de sincronización. No puede reemplazarse.")
         } else if (state.draft?.uploadPending == true) {
             InfoNote("La subida aún no está confirmada. Conservamos el mismo archivo para reintentar sin reemplazarlo.", warning = true)
         } else if (state.draft?.checksum != null) {

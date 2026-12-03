@@ -19,6 +19,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.opervia.example.serviceCompliance.features.operations.data.*
 import com.opervia.example.serviceCompliance.features.operations.domain.model.PhotoKind
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.OperationsRepository
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.OfflineOperationStore
+import com.opervia.example.serviceCompliance.features.operations.data.offline.OfflineEvidenceAccess
+import java.util.UUID
 import com.opervia.example.serviceCompliance.features.operations.presentation.screens.PhotoEvidenceScreen
 import com.opervia.example.serviceCompliance.features.operations.presentation.viewmodel.PhotoViewModel
 import java.io.File
@@ -32,21 +35,27 @@ internal fun PhotoEvidenceRoute(
     kind: PhotoKind,
     requirementId: Long,
     evidenceId: Long?,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    offlineStore: OfflineOperationStore? = null,
+    offlineMode: Boolean = false,
+    localOperationId: UUID? = null
 ) {
     val context = LocalContext.current
     val files = remember(context.applicationContext) { LocalPhotoFiles(File(context.filesDir, "field-photos")) }
-    val factory = remember(repository, localStore, userId, obligationId, kind, requirementId, evidenceId) {
+    val access = remember(localStore, offlineStore, userId, obligationId, offlineMode) {
+        offlineStore?.let { OfflineEvidenceAccess(localStore, it, localStore, userId, obligationId, offlineMode) }
+    }
+    val factory = remember(repository, localStore, userId, obligationId, kind, requirementId, evidenceId, access, localOperationId) {
         object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass == PhotoViewModel::class.java)
                 @Suppress("UNCHECKED_CAST")
                 return PhotoViewModel(repository, localStore, files, AndroidPhotoLocation(context),
-                    userId, obligationId, kind, requirementId, evidenceId) as T
+                    userId, obligationId, kind, requirementId, evidenceId, offline = access, requestedLocalOperationId = localOperationId) as T
             }
         }
     }
-    val model: PhotoViewModel = viewModel(key = "photo-$userId-$obligationId-$kind-$requirementId-$evidenceId", factory = factory)
+    val model: PhotoViewModel = viewModel(key = "photo-$userId-$obligationId-$kind-$requirementId-$evidenceId-$localOperationId", factory = factory)
     val state by model.state.collectAsStateWithLifecycle()
     val authority = "${context.packageName}.fieldphotos"
     val contract = remember {
