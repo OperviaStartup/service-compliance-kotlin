@@ -33,9 +33,12 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.AssignmentTurnedIn
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -108,13 +111,15 @@ internal fun FieldTasksScreen(
     onOpenObligation: (Long) -> Unit,
     onLogout: () -> Unit,
     onSynchronize: (List<ExecutionRecord>) -> Unit,
-    historyContent: @Composable () -> Unit
+    historyContent: @Composable () -> Unit,
+    unreadCount: Long = 0,
+    followUpContent: (@Composable (onClose: () -> Unit, onOpenSynchronization: () -> Unit) -> Unit)? = null
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.refresh() }
     FieldTasksContent(
         state, fullName, executionHistory, localHistoryWarning, onOpenObligation, onLogout,
-        onSynchronize, model::refresh, historyContent
+        onSynchronize, model::refresh, historyContent, unreadCount, followUpContent
     )
 }
 
@@ -128,10 +133,13 @@ internal fun FieldTasksContent(
     onLogout: () -> Unit,
     onSynchronize: (List<ExecutionRecord>) -> Unit,
     onRefresh: () -> Unit,
-    historyContent: @Composable () -> Unit
+    historyContent: @Composable () -> Unit,
+    unreadCount: Long = 0,
+    followUpContent: (@Composable (onClose: () -> Unit, onOpenSynchronization: () -> Unit) -> Unit)? = null
 ) {
     var filter by rememberSaveable { mutableStateOf(TaskFilter.TODAY) }
     var section by rememberSaveable { mutableStateOf(AppSection.HOME) }
+    var followUpOpen by rememberSaveable { mutableStateOf(false) }
     val locallyCompletedIds = executionHistory.filter { it.result == ExecutionResult.COMPLETED }.map { it.obligationId }.toSet()
     val completed = state.obligations.filter { it.status in completedStatuses || it.id in locallyCompletedIds }
     val pending = state.obligations.filter { it.status !in completedStatuses && it.id !in locallyCompletedIds }
@@ -144,6 +152,17 @@ internal fun FieldTasksContent(
     }
 
     FieldTheme {
+        if (followUpOpen && followUpContent != null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                followUpContent(
+                    { followUpOpen = false },
+                    {
+                        followUpOpen = false
+                        section = AppSection.SYNC
+                    }
+                )
+            }
+        } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Scaffold(
                 modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
@@ -194,6 +213,26 @@ internal fun FieldTasksContent(
                                 AppSection.PROFILE -> "Perfil"
                                 else -> ""
                             }, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        }
+                        if (followUpContent != null) {
+                            IconButton(onClick = { followUpOpen = true }) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadCount > 0) {
+                                            Badge {
+                                                Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Notifications,
+                                        contentDescription = "Avisos",
+                                        tint = FieldBlue,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
                         }
                         IconButton(onClick = { section = AppSection.SYNC }) {
                             Icon(Icons.Filled.CloudSync, contentDescription = "Centro de sincronización", tint = FieldBlue, modifier = Modifier.size(28.dp))
@@ -295,6 +334,7 @@ internal fun FieldTasksContent(
                     }
                 }
             }
+        }
         }
     }
 }
