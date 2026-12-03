@@ -126,7 +126,7 @@ class CorrectiveActionViewModelTest {
         }
         fixture.repository.submissions += submission(
             1,
-            version = 3,
+            version = 4,
             details = "Trabajo realizado",
             checksum = "sum-1"
         )
@@ -184,6 +184,110 @@ class CorrectiveActionViewModelTest {
         assertTrue(state.info!!.contains("borrador"))
         assertEquals("Trabajo realizado", fixture.store.draft(USER, ACTION)?.details)
         assertNull(fixture.store.pending(USER, ACTION))
+    }
+
+    @Test fun doubleSubmitKeepsOneImmutableAttempt() = runTest {
+        val fixture = Fixture()
+        val photo = fixture.files.seed("photo-1.jpg", "sum-1")
+        fixture.store.drafts[key] = CorrectiveAttentionDraft("Trabajo realizado", listOf(photo))
+        fixture.repository.onSubmit = { _, _ -> throw IOException("Respuesta perdida") }
+        val model = fixture.model(this)
+        advanceUntilIdle()
+        model.submit()
+        model.submit()
+        advanceUntilIdle()
+        assertEquals(1, fixture.repository.uploads.size)
+        assertEquals(KEY, fixture.store.pending(USER, ACTION)?.idempotencyKey)
+        assertTrue(fixture.files.discarded.isEmpty())
+    }
+
+    @Test fun conflictWithUnavailableHistoryDoesNotDiscardAttemptOrPhotos() = runTest {
+        val fixture = Fixture()
+        val photo = fixture.files.seed("photo-1.jpg", "sum-1")
+        fixture.store.drafts[key] = CorrectiveAttentionDraft("Trabajo realizado", listOf(photo))
+        fixture.repository.onSubmit = { _, _ ->
+            fixture.repository.onSubmissions = { throw IOException("Sin conexión") }
+            throw OperationsFailure(OperationsFailureKind.CONFLICT, "Conflicto", "VERSION_CONFLICT")
+        }
+        val model = fixture.model(this)
+        advanceUntilIdle()
+        model.submit()
+        advanceUntilIdle()
+        assertEquals(KEY, fixture.store.pending(USER, ACTION)?.idempotencyKey)
+        assertNotNull(model.state.value.pending)
+        assertTrue(fixture.files.discarded.isEmpty())
+    }
+
+    @Test fun reopeningRefreshesReturnedActionAndKeepsTheDraft() = runTest {
+        val fixture = Fixture(action(ACTION, state = CorrectiveActionState.ATTENTION_SUBMITTED))
+        val model = fixture.model(this)
+        advanceUntilIdle()
+        assertFalse(model.state.value.canEdit)
+        fixture.repository.currentAction = action(ACTION, state = CorrectiveActionState.RETURNED).copy(version = 5)
+        model.refreshIfLoaded()
+        advanceUntilIdle()
+        assertTrue(model.state.value.canEdit)
+        assertEquals(5L, model.state.value.action?.version)
+        model.updateDetails("Nueva atención")
+        advanceUntilIdle()
+        model.refreshIfLoaded()
+        advanceUntilIdle()
+        assertEquals("Nueva atención", model.state.value.details)
+    }
+
+    @Test fun permissionRevokedOnRefreshHidesPreviouslyLoadedServerData() = runTest {
+        val fixture = Fixture()
+        fixture.repository.submissions += submission(1)
+        val model = fixture.model(this)
+        advanceUntilIdle()
+        fixture.repository.onAction = {
+            throw OperationsFailure(OperationsFailureKind.FORBIDDEN, "Asignación retirada")
+        }
+        model.refresh()
+        advanceUntilIdle()
+        assertNull(model.state.value.action)
+        assertTrue(model.state.value.submissions.isEmpty())
+        assertTrue(model.state.value.accessDenied)
+    }
+
+    @Test fun acceptedAttentionCannotBeSubmittedAgainWhenTheFollowupReadFails() = runTest {
+        val fixture = Fixture()
+        val photo = fixture.files.seed("photo-1.jpg", "sum-1")
+        fixture.store.drafts[key] = CorrectiveAttentionDraft("Trabajo realizado", listOf(photo))
+        fixture.repository.onSubmit = { _, upload ->
+            fixture.repository.onAction = { throw IOException("No se pudo actualizar") }
+            submission(1, version = upload.expectedVersion + 1)
+        }
+        val model = fixture.model(this)
+        advanceUntilIdle()
+        model.submit()
+        advanceUntilIdle()
+        assertEquals(CorrectiveActionState.ATTENTION_SUBMITTED, model.state.value.action?.state)
+        assertFalse(model.state.value.canEdit)
+        assertNull(model.state.value.pending)
+        model.submit()
+        advanceUntilIdle()
+        assertEquals(1, fixture.repository.uploads.size)
+    }
+
+    @Test fun sessionLostWhileReconcilingKeepsTheOriginalAttemptPrivate() = runTest {
+        val fixture = Fixture()
+        val photo = fixture.files.seed("photo-1.jpg", "sum-1")
+        fixture.store.drafts[key] = CorrectiveAttentionDraft("Trabajo realizado", listOf(photo))
+        fixture.repository.onSubmit = { _, _ ->
+            fixture.repository.onAction = {
+                throw OperationsFailure(OperationsFailureKind.UNAUTHENTICATED, "Sesión vencida")
+            }
+            throw OperationsFailure(OperationsFailureKind.CONFLICT, "Conflicto", "VERSION_CONFLICT")
+        }
+        val model = fixture.model(this)
+        advanceUntilIdle()
+        model.submit()
+        advanceUntilIdle()
+        assertTrue(model.state.value.sessionExpired)
+        assertNull(model.state.value.action)
+        assertEquals(KEY, fixture.store.pending(USER, ACTION)?.idempotencyKey)
+        assertTrue(fixture.files.discarded.isEmpty())
     }
 
     @Test fun captureAccumulatesPhotosUpToFiveAndEnforcesDetailLimit() = runTest {
@@ -306,14 +410,19 @@ class CorrectiveActionViewModelTest {
         )
     }
 
-    private class FakeRepository(private val action: CorrectiveAction) : FollowUpRepository {
+    private class FakeRepository(var currentAction: CorrectiveAction) : FollowUpRepository {
+        override suspend fun assignedCorrectiveActions(cursor: String?, limit: Int) =
+            com.opervia.example.serviceCompliance.features.operations.domain.model.AssignedCorrectiveActionPage(
+                listOf(currentAction), null, false, "2026-12-03T12:00:00Z")
         val submissions = mutableListOf<CorrectiveAttentionSubmission>()
         val uploads = mutableListOf<CorrectiveAttentionUpload>()
         val submissionRequests = mutableListOf<Long>()
         var evidence = PrivatePhoto(byteArrayOf(1), "image/jpeg")
         var onSubmit: suspend (Long, CorrectiveAttentionUpload) -> CorrectiveAttentionSubmission =
-            { _, upload -> submission(1, version = upload.expectedVersion, details = upload.details) }
+            { _, upload -> submission(1, version = upload.expectedVersion + 1, details = upload.details) }
         var onEvidence: suspend (Long, Long) -> PrivatePhoto = { _, _ -> evidence }
+        var onAction: suspend () -> CorrectiveAction = { currentAction }
+        var onSubmissions: suspend () -> List<CorrectiveAttentionSubmission> = { submissions.toList() }
 
         override suspend fun notifications(
             types: Set<String>,
@@ -325,10 +434,10 @@ class CorrectiveActionViewModelTest {
         override suspend fun setNotificationRead(id: String, read: Boolean): NotificationReadState =
             error("No usado")
 
-        override suspend fun correctiveAction(id: Long): CorrectiveAction = action
+        override suspend fun correctiveAction(id: Long): CorrectiveAction = onAction()
 
         override suspend fun correctiveSubmissions(actionId: Long): List<CorrectiveAttentionSubmission> =
-            submissions.toList()
+            onSubmissions()
 
         override suspend fun submitCorrectiveAttention(
             actionId: Long,

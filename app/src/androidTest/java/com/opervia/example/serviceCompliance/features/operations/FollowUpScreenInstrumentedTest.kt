@@ -1,6 +1,7 @@
 package com.opervia.example.serviceCompliance.features.operations
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -13,6 +14,10 @@ import com.opervia.example.serviceCompliance.features.operations.domain.model.No
 import com.opervia.example.serviceCompliance.features.operations.domain.model.NotificationTypes
 import com.opervia.example.serviceCompliance.features.operations.domain.model.OperatorNotification
 import com.opervia.example.serviceCompliance.features.operations.presentation.screens.FollowUpScreen
+import com.opervia.example.serviceCompliance.features.operations.presentation.screens.CorrectiveActionScreen
+import com.opervia.example.serviceCompliance.features.operations.presentation.viewmodel.CorrectiveActionUiState
+import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAttentionPhoto
+import com.opervia.example.serviceCompliance.features.operations.domain.model.PendingCorrectiveAttention
 import com.opervia.example.serviceCompliance.features.operations.presentation.viewmodel.FollowUpSection
 import com.opervia.example.serviceCompliance.features.operations.presentation.viewmodel.FollowUpState
 import org.junit.Assert.assertEquals
@@ -23,6 +28,26 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class FollowUpScreenInstrumentedTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test fun expiredSessionOffersLoginAndBlocksAnUncertainAttentionRetry() {
+        var login = false
+        val pending = PendingCorrectiveAttention("ca-expired-attempt", 2, "Trabajo realizado",
+            listOf(CorrectiveAttentionPhoto("capture.jpg", "image/jpeg", "a".repeat(64),
+                "2026-12-03T12:00:00Z", 120)))
+        rule.setContent {
+            CorrectiveActionScreen(
+                state = CorrectiveActionUiState(pending = pending, sessionExpired = true,
+                    submitError = "La sesión venció. El envío se conserva."),
+                onBack = {}, onRefresh = {}, onDetailsChange = {}, onPreviewPhoto = {},
+                onCapture = {}, onRemovePhoto = {}, onSubmit = {}, onRetryPending = {},
+                onDiscardPendingAsDraft = {}, onDismissInfo = {}, onPreviewEvidence = { _, _ -> },
+                onDismissEvidencePreview = {}, onSessionExpired = { login = true }
+            )
+        }
+        rule.onNodeWithText("Reintentar envío").assertIsNotEnabled()
+        rule.onNodeWithText("Iniciar sesión nuevamente").assertIsDisplayed().performClick()
+        rule.runOnIdle { assertEquals(true, login) }
+    }
 
     @Test fun inboxShowsUnreadNotificationAndMarksItRead() {
         var marked: String? = null

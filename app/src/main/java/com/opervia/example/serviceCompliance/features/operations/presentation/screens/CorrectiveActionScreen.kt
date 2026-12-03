@@ -111,7 +111,8 @@ internal fun CorrectiveActionScreen(
                             PrimaryAction(
                                 text = "Reintentar envío",
                                 onClick = onRetryPending,
-                                enabled = !state.submitting && !state.pendingFilesMissing
+                                enabled = !state.submitting && !state.loading && !state.pendingFilesMissing &&
+                                    !state.sessionExpired && !state.accessDenied
                             )
                         } else if (state.action?.canSubmitAttention == true) {
                             PrimaryAction(
@@ -133,12 +134,13 @@ internal fun CorrectiveActionScreen(
                         }
                         state.error?.let { message ->
                             InfoNote(message, warning = true)
-                            if (state.sessionExpired) {
-                                Button(onClick = onSessionExpired, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Iniciar sesión nuevamente")
-                                }
-                            } else if (!state.accessDenied) {
+                            if (!state.sessionExpired && !state.accessDenied) {
                                 TextButton(onClick = onRefresh) { Text("Reintentar consulta") }
+                            }
+                        }
+                        if (state.sessionExpired) {
+                            Button(onClick = onSessionExpired, modifier = Modifier.fillMaxWidth()) {
+                                Text("Iniciar sesión nuevamente")
                             }
                         }
                         val action = state.action
@@ -298,7 +300,8 @@ private fun AttentionForm(
         }
         val preview = state.preview
         if (preview != null) {
-            PhotoPreview(preview, state.previewName)
+            val selected = state.photos.indexOfFirst { it.fileName == state.previewName }
+            PhotoPreview(preview, if (selected >= 0) "Foto ${selected + 1}" else null)
         }
         if (state.captureFileName != null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())

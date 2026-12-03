@@ -161,6 +161,27 @@ class FollowUpRepositoryTest {
         assertEquals("Falta una foto", action.events.last().reason)
     }
 
+    @Test fun assignedCorrectivesUseTheirOwnPagedContractWithoutNotifications() = runBlocking {
+        responder = {
+            Response(200, "application/json", """{"items":[{"id":77,"caseId":10,
+                "sourceComplianceResultId":5,"assigneeId":8,"description":"Trabajo asignado",
+                "targetDate":"2026-12-10","timezone":"America/Lima","state":"ASSIGNED",
+                "status":"ASSIGNED","version":0,"createdAt":"2026-12-01T12:00:00Z",
+                "events":[]}],"nextCursor":"next","hasMore":true,"asOf":"2026-12-03T12:00:00Z"}""")
+        }
+        val page = repository.assignedCorrectiveActions(cursor = "previous", limit = 10)
+        assertEquals("/api/v1/corrective-actions", requests.single().path)
+        assertEquals(listOf("previous"), requests.single().query["cursor"])
+        assertEquals(listOf("10"), requests.single().query["limit"])
+        assertEquals(77L, page.items.single().id)
+        assertEquals("next", page.nextCursor)
+        assertTrue(page.hasMore)
+        try {
+            repository.assignedCorrectiveActions(cursor = "next")
+            fail("No debe aceptar un cursor repetido")
+        } catch (_: IllegalArgumentException) { }
+    }
+
     @Test fun correctiveSubmissionsAreSortedByNumberAndEvidenceOrder() = runBlocking {
         responder = {
             Response(200, "application/json", JSONArray()

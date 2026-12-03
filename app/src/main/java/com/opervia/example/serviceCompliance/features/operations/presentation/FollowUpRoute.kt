@@ -13,7 +13,6 @@ import com.opervia.example.serviceCompliance.features.operations.domain.reposito
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.CorrectiveEvidenceFiles
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.FollowUpRepository
 import com.opervia.example.serviceCompliance.features.operations.presentation.screens.FollowUpScreen
-import com.opervia.example.serviceCompliance.features.operations.presentation.viewmodel.FollowUpSection
 import com.opervia.example.serviceCompliance.features.operations.presentation.viewmodel.FollowUpViewModel
 
 /**
@@ -34,7 +33,7 @@ internal fun FollowUpRoute(
 ) {
     var selectedActionId by rememberSaveable { mutableStateOf<Long?>(null) }
     val state by model.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { model.refreshInbox() }
+    LaunchedEffect(model) { if (state.notificationLoaded) model.refreshInbox() }
     BackHandler {
         if (selectedActionId != null) selectedActionId = null else onBack()
     }
@@ -63,6 +62,7 @@ internal fun FollowUpRoute(
             },
             onOpenCorrective = { selectedActionId = it },
             onRefreshCorrective = model::refreshCorrectiveActions,
+            onLoadMoreCorrective = model::loadMoreCorrectiveActions,
             onSessionExpired = onSessionExpired
         )
     } else {

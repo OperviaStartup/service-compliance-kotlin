@@ -3,6 +3,8 @@ package com.opervia.example.serviceCompliance.features.operations.presentation.v
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAction
+import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveActionState
+import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveActionStatus
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAttentionDraft
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAttentionFile
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAttentionPhoto
@@ -192,14 +194,18 @@ class CorrectiveActionViewModel(
         }
     }
 
+    fun capturePermissionDenied() {
+        mutable.value = mutable.value.copy(submitError = "Concede el permiso de cámara para tomar una fotografía.")
+    }
+
     fun removePhoto(photo: CorrectiveAttentionPhoto) {
         val current = mutable.value
         if (!current.canEdit || current.photos.none { it.fileName == photo.fileName }) return
         viewModelScope.launch {
             val photos = current.photos.filterNot { it.fileName == photo.fileName }
             try {
-                discardFile(photo.fileName)
                 store.saveDraft(userId, actionId, CorrectiveAttentionDraft(current.details, photos))
+                discardFile(photo.fileName)
                 mutable.value = mutable.value.copy(
                     photos = photos,
                     preview = photos.lastOrNull()?.let { preview(it) },
@@ -249,6 +255,9 @@ class CorrectiveActionViewModel(
             mutable.value = current.copy(submitError = error.message ?: "El envío no es válido.")
             return
         }
+        // Bloquea un segundo toque antes de la primera escritura suspendida en disco.
+        draftSave?.cancel()
+        mutable.value = current.copy(submitting = true, submitError = null)
         viewModelScope.launch {
             try {
                 store.savePending(userId, actionId, pending)
@@ -265,13 +274,17 @@ class CorrectiveActionViewModel(
                 mutable.value = mutable.value.copy(
                     submitError = error.message ?: "No se pudo guardar el intento de envío."
                 )
+            } finally {
+                mutable.value = mutable.value.copy(submitting = false)
             }
         }
     }
 
     fun retryPending() {
         val pending = mutable.value.pending ?: return
-        if (mutable.value.submitting) return
+        if (mutable.value.submitting || mutable.value.loading || mutable.value.sessionExpired ||
+            mutable.value.accessDenied || mutable.value.pendingFilesMissing) return
+        mutable.value = mutable.value.copy(submitting = true, submitError = null)
         viewModelScope.launch { send(pending) }
     }
 
@@ -413,6 +426,10 @@ class CorrectiveActionViewModel(
             throw cancelled
         } catch (error: Exception) {
             val failure = error as? OperationsFailure
+            val denied = failure?.kind in setOf(
+                OperationsFailureKind.UNAUTHENTICATED, OperationsFailureKind.FORBIDDEN,
+                OperationsFailureKind.NOT_FOUND
+            )
             mutable.value = mutable.value.copy(
                 error = when (failure?.kind) {
                     OperationsFailureKind.UNAUTHENTICATED ->
@@ -423,8 +440,9 @@ class CorrectiveActionViewModel(
                         "La acción correctiva ya no está disponible para tu cuenta."
                     else -> error.message ?: "No se pudo consultar la acción correctiva."
                 },
-                action = if (keepVisible) mutable.value.action else null,
-                submissions = if (keepVisible) mutable.value.submissions else emptyList(),
+                action = if (keepVisible && !denied) mutable.value.action else null,
+                submissions = if (keepVisible && !denied) mutable.value.submissions else emptyList(),
+                evidencePreview = null,
                 sessionExpired = mutable.value.sessionExpired ||
                     failure?.kind == OperationsFailureKind.UNAUTHENTICATED,
                 accessDenied = failure?.kind == OperationsFailureKind.FORBIDDEN
@@ -435,7 +453,6 @@ class CorrectiveActionViewModel(
     }
 
     private suspend fun send(pending: PendingCorrectiveAttention) {
-        if (mutable.value.submitting) return
         mutable.value = mutable.value.copy(submitting = true, submitError = null)
         try {
             val upload = buildUpload(pending)
@@ -446,40 +463,45 @@ class CorrectiveActionViewModel(
         } catch (error: Exception) {
             val failure = error as? OperationsFailure
             if (failure?.kind == OperationsFailureKind.CONFLICT) {
-                val reconciled = reconcile(pending)
-                if (reconciled != null) {
-                    completeSubmission(reconciled, pending)
-                    return
-                }
-                val latest = runCatching {
-                    repository.correctiveAction(actionId) to repository.correctiveSubmissions(actionId)
-                }.getOrNull()
-                if (latest != null) {
-                    mutable.value = mutable.value.copy(
-                        action = latest.first,
-                        submissions = latest.second.sortedBy { it.submissionNumber }
-                    )
-                }
-                if (failure.code == "VERSION_CONFLICT") {
-                    // El intento no llegó a guardarse y su versión quedó obsoleta. Reintentarlo con la
-                    // misma versión volvería a fallar, así que se libera como borrador con la versión actual.
-                    try {
-                        convertPendingToDraft(
-                            pending,
-                            "La acción cambió desde la última lectura. El intento se conservó como borrador; revisa el detalle y vuelve a enviarlo con el estado actualizado."
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (draftError: Exception) {
-                        mutable.value = mutable.value.copy(
-                            submitError = draftError.message
-                                ?: "La acción cambió, pero no se pudo conservar el intento como borrador."
-                        )
+                try {
+                    val action = repository.correctiveAction(actionId)
+                    if (action.assigneeId != userId) {
+                        throw OperationsFailure(OperationsFailureKind.FORBIDDEN,
+                            "Esta acción correctiva no está asignada a tu cuenta.")
                     }
-                    return
+                    val submissions = repository.correctiveSubmissions(actionId)
+                    val reconciled = confirmedSubmission(pending, submissions)
+                    if (reconciled != null) {
+                        completeSubmission(reconciled, pending)
+                        return
+                    }
+                    mutable.value = mutable.value.copy(
+                        action = action,
+                        submissions = submissions.sortedBy { it.submissionNumber }
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (refreshError: Exception) {
+                    val refreshFailure = refreshError as? OperationsFailure
+                    if (refreshFailure?.kind == OperationsFailureKind.UNAUTHENTICATED) {
+                        mutable.value = mutable.value.copy(sessionExpired = true, action = null,
+                            submissions = emptyList(), evidencePreview = null)
+                    } else if (refreshFailure?.kind in setOf(OperationsFailureKind.FORBIDDEN,
+                            OperationsFailureKind.NOT_FOUND)) {
+                        mutable.value = mutable.value.copy(accessDenied = true, action = null,
+                            submissions = emptyList(), evidencePreview = null)
+                    }
                 }
+                // Una respuesta incierta conserva su identidad y sus fotos. El operario puede
+                // actualizar y recuperar explícitamente el borrador, sin crear otro envío a ciegas.
             }
             mutable.value = mutable.value.copy(
+                action = if (failure?.kind in setOf(OperationsFailureKind.UNAUTHENTICATED,
+                        OperationsFailureKind.FORBIDDEN, OperationsFailureKind.NOT_FOUND)) null else mutable.value.action,
+                submissions = if (failure?.kind in setOf(OperationsFailureKind.UNAUTHENTICATED,
+                        OperationsFailureKind.FORBIDDEN, OperationsFailureKind.NOT_FOUND)) emptyList() else mutable.value.submissions,
+                accessDenied = mutable.value.accessDenied || failure?.kind in setOf(
+                    OperationsFailureKind.FORBIDDEN, OperationsFailureKind.NOT_FOUND),
                 submitError = when (failure?.kind) {
                     OperationsFailureKind.UNAUTHENTICATED ->
                         "La sesión venció. El envío quedó guardado con su clave para reintentarlo."
@@ -516,28 +538,49 @@ class CorrectiveActionViewModel(
             submitError = null,
             info = "Atención ${submission.submissionNumber} enviada. El supervisor revisará las fotografías."
         )
-        val latest = runCatching {
-            repository.correctiveAction(actionId) to repository.correctiveSubmissions(actionId)
-        }.getOrNull()
-        if (latest != null) {
+        // La atención ya fue aceptada. Aunque falle la consulta posterior, no se ofrece enviarla otra vez.
+        mutable.value = mutable.value.copy(
+            action = mutable.value.action?.copy(
+                state = CorrectiveActionState.ATTENTION_SUBMITTED,
+                status = CorrectiveActionStatus.ATTENTION_SUBMITTED,
+                version = submission.actionVersion
+            ),
+            submissions = (mutable.value.submissions + submission).distinctBy { it.id }
+        )
+        try {
+            val action = repository.correctiveAction(actionId)
+            if (action.assigneeId != userId) {
+                throw OperationsFailure(OperationsFailureKind.FORBIDDEN, "La asignación cambió.")
+            }
+            val submissions = repository.correctiveSubmissions(actionId)
             mutable.value = mutable.value.copy(
-                action = latest.first,
-                submissions = latest.second.sortedBy { it.submissionNumber },
+                action = action,
+                submissions = submissions.sortedBy { it.submissionNumber },
                 loaded = true
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val kind = (error as? OperationsFailure)?.kind
+            val denied = kind in setOf(OperationsFailureKind.UNAUTHENTICATED,
+                OperationsFailureKind.FORBIDDEN, OperationsFailureKind.NOT_FOUND)
+            mutable.value = mutable.value.copy(
+                action = if (denied) null else mutable.value.action,
+                submissions = if (denied) emptyList() else mutable.value.submissions,
+                sessionExpired = kind == OperationsFailureKind.UNAUTHENTICATED,
+                accessDenied = kind in setOf(OperationsFailureKind.FORBIDDEN, OperationsFailureKind.NOT_FOUND),
+                error = "La atención fue enviada. Actualiza para consultar el estado más reciente."
             )
         }
     }
-
-    private suspend fun reconcile(pending: PendingCorrectiveAttention): CorrectiveAttentionSubmission? =
-        runCatching { repository.correctiveSubmissions(actionId) }.getOrNull()
-            ?.let { confirmedSubmission(pending, it) }
 
     private fun confirmedSubmission(
         pending: PendingCorrectiveAttention,
         submissions: List<CorrectiveAttentionSubmission>
     ): CorrectiveAttentionSubmission? = submissions.firstOrNull { submission ->
         // El backend registra la versión de la acción después de incrementarla al guardar el envío.
-        submission.actionVersion == pending.expectedVersion + 1 &&
+        submission.correctiveActionId == actionId &&
+            submission.actionVersion == pending.expectedVersion + 1 &&
             submission.details == pending.details.trim() &&
             submission.evidence.size == pending.photos.size &&
             submission.evidence.map { it.checksum }.sorted() ==

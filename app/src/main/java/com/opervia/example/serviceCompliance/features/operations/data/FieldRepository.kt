@@ -153,6 +153,15 @@ internal class FieldRepository(
         api.correctiveAction(id).toDomain()
     }
 
+    override suspend fun assignedCorrectiveActions(cursor: String?, limit: Int): AssignedCorrectiveActionPage = apiCall {
+        require(limit in 1..100) { "El límite de correctivas debe estar entre 1 y 100." }
+        val page = api.assignedCorrectiveActions(cursor, limit)
+        require(page.asOf.isNotBlank()) { "El servidor no indicó el corte de correctivas." }
+        require(!page.hasMore || !page.nextCursor.isNullOrBlank()) { "Falta el cursor de correctivas." }
+        require(!page.hasMore || page.nextCursor != cursor) { "El servidor repitió el cursor de correctivas." }
+        AssignedCorrectiveActionPage(page.items.map { it.toDomain() }, page.nextCursor, page.hasMore, page.asOf)
+    }
+
     override suspend fun correctiveSubmissions(actionId: Long): List<CorrectiveAttentionSubmission> = apiCall {
         api.correctiveSubmissions(actionId).map { it.toDomain() }
             .sortedBy { it.submissionNumber }

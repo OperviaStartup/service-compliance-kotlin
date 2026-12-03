@@ -1,5 +1,12 @@
 package com.opervia.example.serviceCompliance.features.operations.domain.model
 
+data class AssignedCorrectiveActionPage(
+    val items: List<CorrectiveAction>,
+    val nextCursor: String?,
+    val hasMore: Boolean,
+    val asOf: String
+)
+
 /** Estados persistidos de una acción correctiva. */
 enum class CorrectiveActionState { ASSIGNED, ATTENTION_SUBMITTED, RETURNED, CLOSED }
 

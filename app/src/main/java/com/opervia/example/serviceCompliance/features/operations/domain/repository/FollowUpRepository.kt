@@ -1,6 +1,7 @@
 package com.opervia.example.serviceCompliance.features.operations.domain.repository
 
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAction
+import com.opervia.example.serviceCompliance.features.operations.domain.model.AssignedCorrectiveActionPage
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAttentionSubmission
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAttentionUpload
 import com.opervia.example.serviceCompliance.features.operations.domain.model.NotificationReadState
@@ -22,6 +23,8 @@ interface FollowUpRepository {
     suspend fun setNotificationRead(id: String, read: Boolean): NotificationReadState
 
     suspend fun correctiveAction(id: Long): CorrectiveAction
+
+    suspend fun assignedCorrectiveActions(cursor: String? = null, limit: Int = 20): AssignedCorrectiveActionPage
 
     suspend fun correctiveSubmissions(actionId: Long): List<CorrectiveAttentionSubmission>
 

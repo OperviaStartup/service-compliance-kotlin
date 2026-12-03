@@ -67,8 +67,9 @@ class FollowUpViewModelTest {
 
         model.setFilter(NotificationFilter.CORRECTIVE)
         advanceUntilIdle()
-        assertEquals(NotificationTypes.corrective, repository.notificationRequests.last().types)
-        assertEquals(null, repository.notificationRequests.last().read)
+        assertEquals(NotificationTypes.corrective, repository.notificationRequests[repository.notificationRequests.lastIndex - 1].types)
+        assertEquals(null, repository.notificationRequests[repository.notificationRequests.lastIndex - 1].read)
+        assertEquals(1, repository.notificationRequests.last().limit)
     }
 
     @Test fun unreadFilterRemovesReadRowsAndKeepsCounterConsistent() = runTest {
@@ -103,51 +104,79 @@ class FollowUpViewModelTest {
         assertNotNull(model.state.value.notificationError)
     }
 
-    @Test fun correctiveSectionDiscoversOnlyAssignedActionsFromNotificationReferences() = runTest {
+    @Test fun openingTheSameUnreadNoticeTwiceSendsOneReadUpdate() = runTest {
+        repository.onNotifications = { _, _, _, _ -> page(notification(31, unread = true)) }
+        val model = FollowUpViewModel(repository, USER)
+        advanceUntilIdle()
+        val notice = model.state.value.notifications.single()
+        model.markRead(notice)
+        model.markRead(notice)
+        advanceUntilIdle()
+        model.markRead(notice)
+        advanceUntilIdle()
+        assertEquals(listOf("operator:31"), repository.readRequests)
+        assertEquals(0L, model.state.value.unreadCount)
+        assertEquals("2026-12-01T16:00:00Z", model.state.value.notifications.single().readAt)
+    }
+
+    @Test fun correctiveFilterKeepsTheGlobalUnreadBadge() = runTest {
         repository.onNotifications = { types, _, _, _ ->
-            if (types == NotificationTypes.corrective) {
-                page(
-                    notification(31, type = NotificationTypes.CORRECTIVE_ACTION_RETURNED, resourceId = 77),
-                    notification(32, type = NotificationTypes.CORRECTIVE_ACTION_ASSIGNED, resourceId = 77),
-                    notification(33, type = NotificationTypes.CORRECTIVE_ACTION_ASSIGNED, resourceId = 88),
-                    notification(34, type = NotificationTypes.CORRECTIVE_ACTION_ASSIGNED,
-                        resource = NotificationResource(NotificationResourceTypes.OBLIGATION, 5))
-                )
-            } else page()
+            page(notification(31, unread = true)).copy(unreadCount = if (types.isEmpty()) 7 else 1)
         }
-        repository.actions[77] = action(77, assignee = USER, state = CorrectiveActionState.RETURNED)
-        repository.actions[88] = action(88, assignee = 999, state = CorrectiveActionState.ASSIGNED)
+        val model = FollowUpViewModel(repository, USER)
+        advanceUntilIdle()
+        model.setFilter(NotificationFilter.CORRECTIVE)
+        advanceUntilIdle()
+        assertEquals(7L, model.state.value.unreadCount)
+        assertEquals(1, model.state.value.notifications.size)
+    }
+
+    @Test fun correctiveListIncludesAssignmentsWithoutNotificationsAndLoadsMore() = runTest {
+        repository.onAssigned = { cursor, _ ->
+            if (cursor == null) assignedPage(action(77, USER, CorrectiveActionState.RETURNED))
+                .copy(hasMore = true, nextCursor = "next-corrective")
+            else assignedPage(action(88, USER, CorrectiveActionState.ASSIGNED))
+        }
         val model = FollowUpViewModel(repository, USER)
         advanceUntilIdle()
         model.selectSection(FollowUpSection.CORRECTIVE_ACTIONS)
         advanceUntilIdle()
         assertEquals(listOf(77L), model.state.value.correctiveActions.map { it.id })
-        assertEquals(listOf(77L, 88L), repository.correctiveRequests)
-        assertEquals(NotificationTypes.corrective, repository.notificationRequests.last().types)
+        assertTrue(model.state.value.correctiveHasMore)
+        assertTrue(model.state.value.notifications.isEmpty())
+        model.loadMoreCorrectiveActions()
+        advanceUntilIdle()
+        assertEquals(listOf(77L, 88L), model.state.value.correctiveActions.map { it.id })
+        assertFalse(model.state.value.correctiveHasMore)
+        assertEquals(listOf(null, "next-corrective"), repository.assignedCursors)
+        assertTrue(repository.correctiveRequests.isEmpty())
     }
 
-    @Test fun inaccessibleCorrectiveNotificationDoesNotBreakTheList() = runTest {
-        repository.onNotifications = { types, _, _, _ ->
-            if (types == NotificationTypes.corrective) {
-                page(
-                    notification(31, type = NotificationTypes.CORRECTIVE_ACTION_ASSIGNED, resourceId = 77),
-                    notification(32, type = NotificationTypes.CORRECTIVE_ACTION_ASSIGNED, resourceId = 88)
-                )
-            } else page()
-        }
-        repository.actions[88] = action(88, assignee = USER, state = CorrectiveActionState.ASSIGNED)
-        repository.onCorrectiveAction = { id ->
-            if (id == 77L) throw OperationsFailure(OperationsFailureKind.FORBIDDEN, "No asignada")
-            repository.actions.getValue(id)
+    @Test fun correctivePageFromAnotherAccountIsRejected() = runTest {
+        repository.onAssigned = { _, _ -> assignedPage(action(88, 999, CorrectiveActionState.ASSIGNED)) }
+        val model = FollowUpViewModel(repository, USER)
+        advanceUntilIdle()
+        model.selectSection(FollowUpSection.CORRECTIVE_ACTIONS)
+        advanceUntilIdle()
+        assertTrue(model.state.value.correctiveActions.isEmpty())
+        assertNotNull(model.state.value.correctiveError)
+    }
+
+    @Test fun correctivePaginationFromAnotherCutoffIsRejected() = runTest {
+        repository.onAssigned = { cursor, _ ->
+            if (cursor == null) assignedPage(action(77, USER, CorrectiveActionState.RETURNED))
+                .copy(hasMore = true, nextCursor = "next-corrective")
+            else assignedPage(action(88, USER, CorrectiveActionState.ASSIGNED)).copy(asOf = "2026-12-04T12:00:00Z")
         }
         val model = FollowUpViewModel(repository, USER)
         advanceUntilIdle()
         model.selectSection(FollowUpSection.CORRECTIVE_ACTIONS)
         advanceUntilIdle()
-        assertEquals(listOf(88L), model.state.value.correctiveActions.map { it.id })
-        assertNull(model.state.value.correctiveError)
+        model.loadMoreCorrectiveActions()
+        advanceUntilIdle()
+        assertEquals(listOf(77L), model.state.value.correctiveActions.map { it.id })
+        assertNotNull(model.state.value.correctiveError)
     }
-
     @Test fun pageFromAnotherCutoffIsNotAppended() = runTest {
         repository.onNotifications = { _, _, cursor, _ ->
             if (cursor == null) page(notification(31), hasMore = true, nextCursor = "page-2",
@@ -170,6 +199,13 @@ class FollowUpViewModelTest {
             val cursor: String?,
             val limit: Int
         )
+
+        val assignedCursors = mutableListOf<String?>()
+        var onAssigned: suspend (String?, Int) -> com.opervia.example.serviceCompliance.features.operations.domain.model.AssignedCorrectiveActionPage = { _, _ -> assignedPage() }
+        override suspend fun assignedCorrectiveActions(cursor: String?, limit: Int): com.opervia.example.serviceCompliance.features.operations.domain.model.AssignedCorrectiveActionPage {
+            assignedCursors += cursor
+            return onAssigned(cursor, limit)
+        }
 
         val notificationRequests = mutableListOf<NotificationRequest>()
         val correctiveRequests = mutableListOf<Long>()
@@ -214,6 +250,9 @@ class FollowUpViewModelTest {
 
     companion object {
         private const val USER = 8L
+        private fun assignedPage(vararg actions: CorrectiveAction) =
+            com.opervia.example.serviceCompliance.features.operations.domain.model.AssignedCorrectiveActionPage(
+                actions.toList(), null, false, "2026-12-03T12:00:00Z")
 
         private fun notification(
             id: Long,

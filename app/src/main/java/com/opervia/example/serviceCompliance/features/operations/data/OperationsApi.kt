@@ -148,6 +148,12 @@ internal interface OperationsApi {
         @Query("limit") limit: Int = 20
     ): NotificationPageDto
 
+    @GET("api/v1/corrective-actions")
+    suspend fun assignedCorrectiveActions(
+        @Query("cursor") cursor: String?,
+        @Query("limit") limit: Int = 20
+    ): AssignedCorrectiveActionPageDto
+
     @PATCH("api/v1/notifications/{notificationId}")
     suspend fun setNotificationRead(
         @Path("notificationId") notificationId: String,

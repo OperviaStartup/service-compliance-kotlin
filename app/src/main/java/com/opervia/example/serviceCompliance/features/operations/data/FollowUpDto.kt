@@ -1,5 +1,12 @@
 package com.opervia.example.serviceCompliance.features.operations.data
 
+internal data class AssignedCorrectiveActionPageDto(
+    val items: List<CorrectiveActionDto> = emptyList(),
+    val nextCursor: String?,
+    val hasMore: Boolean = false,
+    val asOf: String
+)
+
 /** Respuestas de BE-US-21 y BE-US-23; los identificadores de notificación son opacos. */
 internal data class CorrectiveActionDto(
     val id: Long,

@@ -74,7 +74,8 @@ internal fun FollowUpScreen(
     onOpenNotification: (OperatorNotification) -> Unit,
     onOpenCorrective: (Long) -> Unit,
     onRefreshCorrective: () -> Unit,
-    onSessionExpired: () -> Unit
+    onSessionExpired: () -> Unit,
+    onLoadMoreCorrective: () -> Unit = {}
 ) {
     FieldTheme {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -142,7 +143,7 @@ internal fun FollowUpScreen(
                         )
                         FollowUpSection.CORRECTIVE_ACTIONS -> CorrectiveListContent(
                             state, Modifier.weight(1f), onOpenCorrective, onRefreshCorrective,
-                            onSessionExpired
+                            onSessionExpired, onLoadMoreCorrective
                         )
                     }
                 }
@@ -311,7 +312,8 @@ private fun CorrectiveListContent(
     modifier: Modifier,
     onOpenCorrective: (Long) -> Unit,
     onRefresh: () -> Unit,
-    onSessionExpired: () -> Unit
+    onSessionExpired: () -> Unit,
+    onLoadMore: () -> Unit
 ) {
     if (state.correctiveLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
     state.correctiveError?.let { message ->
@@ -323,9 +325,6 @@ private fun CorrectiveListContent(
         } else {
             TextButton(onClick = onRefresh) { Text("Reintentar consulta") }
         }
-    }
-    if (state.correctiveTruncated) {
-        InfoNote("Mostrando las acciones más recientes. Actualiza para revisar el resto.", warning = true)
     }
     if (state.correctiveLoaded && state.correctiveActions.isEmpty() && !state.correctiveLoading) {
         FieldCard {
@@ -348,6 +347,15 @@ private fun CorrectiveListContent(
         ) {
             items(state.correctiveActions, key = { it.id }) { action ->
                 CorrectiveCard(action, onOpen = { onOpenCorrective(action.id) })
+            }
+            if (state.correctiveHasMore) {
+                item {
+                    TextButton(onClick = onLoadMore,
+                        enabled = !state.correctiveLoadingMore && !state.sessionExpired,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (state.correctiveLoadingMore) "Cargando…" else "Cargar más correctivas")
+                    }
+                }
             }
         }
     }

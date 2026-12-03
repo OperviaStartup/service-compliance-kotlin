@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveAction
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveActionState
 import com.opervia.example.serviceCompliance.features.operations.domain.model.CorrectiveActionStatus
-import com.opervia.example.serviceCompliance.features.operations.domain.model.NotificationResourceTypes
 import com.opervia.example.serviceCompliance.features.operations.domain.model.NotificationTypes
 import com.opervia.example.serviceCompliance.features.operations.domain.model.OperatorNotification
 import com.opervia.example.serviceCompliance.features.operations.domain.model.OperatorNotificationPage
@@ -38,16 +37,17 @@ data class FollowUpState(
     val correctiveLoading: Boolean = false,
     val correctiveLoaded: Boolean = false,
     val correctiveError: String? = null,
-    val correctiveTruncated: Boolean = false,
+    val correctiveHasMore: Boolean = false,
+    val correctiveNextCursor: String? = null,
+    val correctiveAsOf: String? = null,
+    val correctiveLoadingMore: Boolean = false,
     val sessionExpired: Boolean = false
 )
 
 /**
  * Bandeja del operario y descubrimiento de acciones correctivas.
  *
- * El backend no expone un listado de acciones correctivas para el operario: su origen son las
- * notificaciones CORRECTIVE_ACTION_ASSIGNED / CORRECTIVE_ACTION_RETURNED. Cada referencia se
- * resuelve con el detalle autorizado y se descartan referencias ajenas o ya retiradas.
+ * El listado autorizado es independiente de los avisos y conserva las asignaciones anteriores a V28.
  */
 class FollowUpViewModel(
     private val repository: FollowUpRepository,
@@ -58,7 +58,7 @@ class FollowUpViewModel(
     private var notificationRequest: Job? = null
     private var notificationGeneration = 0L
     private var confirmedFilter: NotificationFilter? = null
-    private var correctiveRequest: Job? = null
+    private val readRequests = mutableSetOf<String>()
 
     init {
         refreshInbox()
@@ -97,9 +97,12 @@ class FollowUpViewModel(
         notificationRequest = viewModelScope.launch {
             try {
                 val page = repository.notifications(filter.types(), filter.readFilter(), null, PAGE_SIZE)
+                val unreadCount = if (filter == NotificationFilter.CORRECTIVE) {
+                    repository.notifications(emptySet(), false, null, 1).unreadCount
+                } else page.unreadCount
                 if (identity != notificationGeneration) return@launch
                 confirmedFilter = filter
-                applyNotificationPage(page, emptyList())
+                applyNotificationPage(page, emptyList(), unreadCount)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -132,7 +135,8 @@ class FollowUpViewModel(
                 require(!page.hasMore || page.nextCursor != cursor) {
                     "El servidor repitió la misma página de notificaciones."
                 }
-                applyNotificationPage(page, current.notifications)
+                applyNotificationPage(page, mutable.value.notifications,
+                    if (filter == NotificationFilter.CORRECTIVE) mutable.value.unreadCount else page.unreadCount)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -146,122 +150,105 @@ class FollowUpViewModel(
     }
 
     fun markRead(notification: OperatorNotification) {
-        if (notification.read) return
+        if (notification.read || mutable.value.sessionExpired ||
+            mutable.value.notifications.none { it.id == notification.id && !it.read } ||
+            !readRequests.add(notification.id)) return
         viewModelScope.launch {
             try {
-                repository.setNotificationRead(notification.id, true)
+                val result = repository.setNotificationRead(notification.id, true)
+                require(result.id == notification.id && result.read) {
+                    "El servidor no confirmó la lectura de esta notificación."
+                }
                 val current = mutable.value
+                val wasUnread = current.notifications.any { it.id == notification.id && !it.read }
                 val visible = if (current.filter == NotificationFilter.UNREAD) {
                     current.notifications.filterNot { it.id == notification.id }
                 } else current.notifications.map {
-                    if (it.id == notification.id) it.copy(read = true)
+                    if (it.id == notification.id) it.copy(read = result.read, readAt = result.readAt)
                     else it
                 }
                 mutable.value = current.copy(
                     notifications = visible,
-                    unreadCount = (current.unreadCount - 1).coerceAtLeast(0)
+                    unreadCount = (current.unreadCount - if (wasUnread) 1 else 0).coerceAtLeast(0)
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 val failure = error as? OperationsFailure
                 mutable.value = mutable.value.copy(
+                    notifications = if (failure?.kind in setOf(OperationsFailureKind.UNAUTHENTICATED,
+                            OperationsFailureKind.FORBIDDEN)) emptyList() else mutable.value.notifications,
                     notificationError = if (failure?.kind == OperationsFailureKind.UNAUTHENTICATED) {
                         sessionExpiredMessage()
                     } else "No se pudo marcar la notificación como leída. Inténtalo de nuevo.",
                     sessionExpired = mutable.value.sessionExpired ||
                         failure?.kind == OperationsFailureKind.UNAUTHENTICATED
                 )
+            } finally {
+                readRequests.remove(notification.id)
             }
         }
     }
 
-    fun refreshCorrectiveActions() {
-        if (mutable.value.correctiveLoading) return
-        correctiveRequest?.cancel()
-        mutable.value = mutable.value.copy(correctiveLoading = true, correctiveError = null)
-        correctiveRequest = viewModelScope.launch {
+    fun refreshCorrectiveActions() = loadCorrectiveActions(append = false)
+
+    fun loadMoreCorrectiveActions() = loadCorrectiveActions(append = true)
+
+    private fun loadCorrectiveActions(append: Boolean) {
+        val current = mutable.value
+        if (current.correctiveLoading || current.correctiveLoadingMore) return
+        if (append && (!current.correctiveHasMore || current.correctiveNextCursor == null || current.sessionExpired)) return
+        val cursor = if (append) current.correctiveNextCursor else null
+        mutable.value = current.copy(correctiveLoading = !append, correctiveLoadingMore = append, correctiveError = null)
+        viewModelScope.launch {
             try {
-                val sources = linkedMapOf<Long, OperatorNotification>()
-                var cursor: String? = null
-                var pages = 0
-                var truncated = false
-                while (true) {
-                    val page = repository.notifications(
-                        NotificationTypes.corrective, null, cursor, CORRECTIVE_PAGE_SIZE
-                    )
-                    page.items.forEach { notification ->
-                        val resource = notification.resource ?: return@forEach
-                        if (resource.type != NotificationResourceTypes.CORRECTIVE_ACTION || resource.id <= 0) return@forEach
-                        val previous = sources[resource.id]
-                        if (previous == null || notification.occurredAt > previous.occurredAt) {
-                            sources[resource.id] = notification
-                        }
-                    }
-                    pages++
-                    if (!page.hasMore) break
-                    if (pages >= MAX_CORRECTIVE_PAGES) {
-                        truncated = true
-                        break
-                    }
-                    val next = page.nextCursor ?: break
-                    if (next == cursor) break
-                    cursor = next
+                val page = repository.assignedCorrectiveActions(cursor, PAGE_SIZE)
+                require(!append || page.asOf == current.correctiveAsOf) {
+                    "La consulta de correctivas cambió. Actualiza para continuar."
                 }
-
-                val actions = mutableListOf<CorrectiveAction>()
-                var partialFailure: Exception? = null
-                sources.keys.forEach { actionId ->
-                    try {
-                        val action = repository.correctiveAction(actionId)
-                        if (action.assigneeId == userId) actions += action
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: OperationsFailure) {
-                        when (error.kind) {
-                            OperationsFailureKind.UNAUTHENTICATED -> throw error
-                            OperationsFailureKind.FORBIDDEN, OperationsFailureKind.NOT_FOUND -> Unit
-                            else -> if (partialFailure == null) partialFailure = error
-                        }
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        if (partialFailure == null) partialFailure = error
-                    }
+                require(page.items.all { it.assigneeId == userId }) {
+                    "El servidor devolvió correctivas de otra cuenta."
                 }
-
+                require(!page.hasMore || !page.nextCursor.isNullOrBlank() && page.nextCursor != cursor) {
+                    "El servidor no indicó una nueva página de correctivas."
+                }
                 mutable.value = mutable.value.copy(
-                    correctiveActions = actions.sortedWith(correctiveOrder),
+                    correctiveActions = ((if (append) current.correctiveActions else emptyList()) + page.items)
+                        .distinctBy { it.id }.sortedWith(correctiveOrder),
                     correctiveLoaded = true,
-                    correctiveTruncated = truncated,
-                    correctiveError = partialFailure?.let {
-                        "Algunas acciones no se pudieron actualizar. Vuelve a intentarlo."
-                    },
+                    correctiveNextCursor = page.nextCursor,
+                    correctiveHasMore = page.hasMore,
+                    correctiveAsOf = page.asOf,
                     sessionExpired = false
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 val failure = error as? OperationsFailure
+                val denied = failure?.kind in setOf(OperationsFailureKind.UNAUTHENTICATED, OperationsFailureKind.FORBIDDEN)
                 mutable.value = mutable.value.copy(
                     correctiveError = when (failure?.kind) {
                         OperationsFailureKind.UNAUTHENTICATED -> sessionExpiredMessage()
                         OperationsFailureKind.FORBIDDEN -> "Tu cuenta no tiene acceso a las acciones correctivas."
                         else -> error.message ?: "No se pudieron consultar las acciones correctivas."
                     },
-                    correctiveActions = emptyList(),
-                    correctiveLoaded = false,
+                    correctiveActions = if (denied) emptyList() else current.correctiveActions,
+                    correctiveHasMore = !denied && current.correctiveHasMore,
                     sessionExpired = failure?.kind == OperationsFailureKind.UNAUTHENTICATED
                 )
             } finally {
-                mutable.value = mutable.value.copy(correctiveLoading = false)
+                mutable.value = mutable.value.copy(correctiveLoading = false, correctiveLoadingMore = false)
             }
         }
     }
-
-    private fun applyNotificationPage(page: OperatorNotificationPage, previous: List<OperatorNotification>) {
+    private fun applyNotificationPage(
+        page: OperatorNotificationPage,
+        previous: List<OperatorNotification>,
+        unreadCount: Long = page.unreadCount
+    ) {
         mutable.value = mutable.value.copy(
             notifications = (previous + page.items).distinctBy { it.id },
-            unreadCount = page.unreadCount,
+            unreadCount = unreadCount,
             notificationNextCursor = page.nextCursor,
             notificationHasMore = page.hasMore,
             notificationAsOf = page.asOf,
@@ -308,8 +295,6 @@ class FollowUpViewModel(
 
     private companion object {
         const val PAGE_SIZE = 20
-        const val CORRECTIVE_PAGE_SIZE = 100
-        const val MAX_CORRECTIVE_PAGES = 10
 
         val correctiveOrder: Comparator<CorrectiveAction> =
             compareBy<CorrectiveAction> {

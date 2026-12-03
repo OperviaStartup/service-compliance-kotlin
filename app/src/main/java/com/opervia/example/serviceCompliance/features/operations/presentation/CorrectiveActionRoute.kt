@@ -51,6 +51,7 @@ internal fun CorrectiveActionRoute(
     val model: CorrectiveActionViewModel =
         viewModel(key = "corrective-$userId-$actionId", factory = factory)
     val state by model.state.collectAsStateWithLifecycle()
+    LaunchedEffect(model) { model.refreshIfLoaded() }
     val authority = "${context.packageName}.fieldphotos"
     val contract = remember {
         object : ActivityResultContracts.TakePicture() {
@@ -86,7 +87,7 @@ internal fun CorrectiveActionRoute(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) takePhoto()
-        else model.captureReturned(false, "Concede el permiso de cámara para tomar una fotografía.")
+        else model.capturePermissionDenied()
     }
     val close = {
         model.flushDraft()
