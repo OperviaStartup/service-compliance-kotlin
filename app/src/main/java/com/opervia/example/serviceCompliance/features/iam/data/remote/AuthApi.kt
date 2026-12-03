@@ -5,6 +5,9 @@ import retrofit2.http.GET
 import retrofit2.http.POST
 
 interface AuthApi {
+    @POST("api/v1/invitations/accept")
+    suspend fun activateInvitation(@Body request: ActivateInvitationRequest)
+
     @POST("api/v1/auth/login")
     suspend fun login(@Body request: LoginRequestDto): LoginResponseDto
 

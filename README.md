@@ -203,7 +203,9 @@ Las pruebas JVM OfflineBatchPlannerTest y OfflineSyncRemoteTest usan límites re
 
 ## Entrega y verificación física
 
-La entrega usa `versionName = "0.1.0"` y `versionCode = 2`. La variante `release` apunta a `https://service-compliance-api.onrender.com/`. Para distribuir, genera el APK o el bundle y fírmalo con la clave de la organización; el repositorio no incluye credenciales de firma.
+La entrega usa `versionName = "0.3.0"` y `versionCode = 4`. La variante `release` apunta a `https://service-compliance-api.onrender.com/`. Para distribuir, genera el APK o el bundle y fírmalo con la clave de la organización.
+
+Desde **Activar cuenta con invitación**, pega el enlace de invitación de Opervia o su código, consulta los términos del piloto y crea la contraseña. La cuenta se habilita con `POST /api/v1/invitations/accept`.
 
 ```powershell
 .\gradlew.bat test
