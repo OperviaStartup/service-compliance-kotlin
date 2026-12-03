@@ -22,7 +22,7 @@ Aplicación nativa Android para el trabajo de campo de Service Compliance. El op
 El código móvil organiza los bounded contexts dentro de `features`:
 
 - `features/iam`: inicio de sesión, restauración de sesión y cierre de sesión.
-- `features/operations`: obligaciones, ejecución, fotografía con cámara, impedimentos, historial del servidor y centro de sincronización.
+- `features/operations`: obligaciones, ejecución, fotografía con cámara, impedimentos, historial del servidor, centro de sincronización, bandeja de avisos y atención de acciones correctivas.
 - `core/network` y `core/session`: cliente HTTP, encabezado de autorización y almacenamiento cifrado de sesión.
 
 La cola vive en `features/operations/data/offline`, con una interfaz en `domain/repository` y modelos sin anotaciones Room en `domain/model`. `AppContainer.offlineOperationStore` prepara el almacenamiento cuando se solicita por primera vez. Room usa una base privada independiente, `operator-offline-queue.db`; DataStore conserva sus datos existentes. La configuración sigue las guías de [Room](https://developer.android.com/jetpack/androidx/releases/room) y [KSP](https://kotlinlang.org/docs/ksp-quickstart.html).
@@ -31,6 +31,7 @@ Las pantallas de operaciones solo están disponibles para cuentas cuyo rol es `O
 
 ## Funcionalidad disponible y límites actuales
 
+- Inicio presenta el trabajo de hoy y las actividades vigentes en curso. En Trabajo, los filtros separan pendientes vigentes, vencidas y completadas, con contadores independientes. Las vencidas llevan una etiqueta visible y conservan el acceso a su detalle. El plazo también se comprueba sobre las fechas guardadas al consultar una copia local; una actividad ya enviada no se reclasifica como vencida.
 - El operario consulta sus obligaciones asignadas. Las obligaciones configuradas usan el inicio real, recuperación del avance, marcado de pasos con `expectedVersion` y envío por el contrato de ejecución. El servidor determina el resultado final; el operario no selecciona un estado para estas obligaciones. Las obligaciones antiguas sin `startsAt` conservan el envío anterior.
 - Con conexión y sin operaciones locales pendientes, el botón de inicio y las casillas conservan el recorrido confirmado por la API. Si falta conexión y el detalle ya está descargado, el inicio y los pasos se guardan primero en la cola Room y después se muestran como avance local pendiente. Al regresar o reiniciar se reconstruye la misma proyección, sin crear otro inicio ni inventar un ID de ejecución del servidor.
 - La versión y el avance confirmados permanecen en DataStore; los cambios locales se proyectan por separado desde la cola. Marcar y desmarcar genera operaciones ordenadas con versiones previstas y dependencias. Repetir el valor de un paso no agrega una operación. Las escrituras simultáneas del inicio o los pasos se serializan en una transacción Room. Solo las ejecuciones aceptadas por la API se guardan como registros confirmados; el avance local no completa la obligación ni alimenta Historial.
@@ -55,6 +56,11 @@ Las pantallas de operaciones solo están disponibles para cuentas cuyo rol es `O
 - La solicitud de impedimento pendiente se guarda por cuenta y obligación con clave, `operationId`, versión y contenido inmutables. Un reintento reutiliza la misma solicitud; una respuesta perdida se reconcilia con las excepciones devueltas por el servidor. Mientras el registro siga incierto se impiden nuevos cambios, fotos y el envío final. Un rechazo definitivo permite corregir el formulario. Esto no implementa una cola offline ni garantiza un resultado favorable de supervisión.
 - La consulta de Historial requiere la versión del backend que incluye BE-US-22. No usa registros locales como sustituto de una respuesta del servidor. Si falla una actualización, puede conservar las páginas previamente confirmadas de esa misma consulta durante la sesión, indicando que no están actualizadas; cambiar filtros elimina esos resultados. Un error de permisos retira los registros visibles. La evaluación se muestra en lectura; esta app de operario no permite registrar decisiones del supervisor.
 - El centro de sincronización envía la cola propia, consulta sus contadores reales y distingue reintentos, conflictos y operaciones confirmadas. HTTP 200 por sí solo no confirma todos los elementos.
+- La bandeja del operario (BE-US-23) consulta `GET /api/v1/notifications` con los tipos permitidos para su rol: asignación y reasignación de obligaciones, asignación y devolución de acciones correctivas, y sincronización que requiere atención. Permite ver todos, solo los no leídos o solo los correctivos, muestra el contador sin leer, pagina con el cursor y el corte `asOf` del servidor, y marca leídas con `PATCH /api/v1/notifications/{notificationId}`. Una notificación de obligación abre la actividad; una correctiva abre su detalle; una de sincronización abre el centro de sincronización. El backend sigue siendo la autoridad sobre el contenido y los permisos.
+- Las acciones correctivas (BE-US-21) se consultan con `GET /api/v1/corrective-actions?cursor=&limit=20`, limitado al operario, empresa y centro autenticados. Incluye asignaciones anteriores a los avisos y permite cargar más páginas. El detalle autorizado muestra descripción, fecha límite, estado derivado (incluido `OVERDUE`), versión, eventos y atenciones anteriores.
+- La atención correctiva usa `POST /api/v1/corrective-actions/{actionId}/attention-submissions` en multipart: un parte `command` con `expectedVersion`, detalle de 1 a 2000 caracteres y fechas de captura, más entre 1 y 5 archivos JPEG/PNG. El operario redacta el detalle, toma las fotografías con la cámara y revisa la vista previa. El borrador y el envío incierto se guardan por cuenta y acción en DataStore; las fotografías permanecen en archivos privados bajo `field-photos/user-<id>/corrective-<actionId>/`. Ante una respuesta perdida se reutilizan exactamente la misma clave de idempotencia y el mismo contenido, por lo que el backend puede repetir la solicitud sin duplicar la atención. Las respuestas `201` y `200` se aceptan como confirmación.
+- Una acción en estado `RETURNED` permite corregir y reenviar la atención. Los conflictos `VERSION_CONFLICT`, `CORRECTIVE_ACTION_INVALID_STATE` e `IDEMPOTENCY_KEY_MISMATCH` conservan el intento local y muestran un mensaje específico; el operario puede reintentar, actualizar el detalle o conservar el envío incierto como borrador editable. Las atenciones anteriores y sus evidencias se pueden consultar con la misma sesión autenticada.
+- Los errores `401` de la bandeja o del detalle correctivo retiran las filas visibles y solicitan renovar la sesión, pero no borran la cola Room, los borradores ni los envíos inciertos. Un cambio de cuenta conserva el trabajo pendiente de la cuenta anterior y aísla los borradores de la nueva. Las notificaciones de sincronización no traen un recurso de obligación o acción correctiva; por eso abren el centro de sincronización en lugar de inventar un destino.
 - La app móvil no contiene registro ni aceptación de invitaciones. La creación de cuentas se administra mediante el flujo de invitaciones del backend; el registro público está deshabilitado en el contrato backend actual.
 
 ## Configuración y ejecución
@@ -73,12 +79,14 @@ Para usar un dispositivo físico, configura la URL `debug` con la dirección IP 
 
 ### Comprobación local entre ambos repositorios
 
-1. Usa `feature/operator-offline-flow` de ambos repositorios para revisar este avance. El backend necesita la ampliación de `ATTACH_EVIDENCE` con `photoRequirementId` y el detalle con `evidenceRequirements` descritos en su README.
+1. Usa la rama `feature/notifications-completion` de este repositorio y `develop` del backend y del reporte para revisar este avance. El backend necesita BE-US-21 y BE-US-23 (acciones correctivas y notificaciones), además de la ampliación de `ATTACH_EVIDENCE` con `photoRequirementId` y el detalle con `evidenceRequirements` descritos en su README.
 2. Puedes compilar y abrir el frontend antes de iniciar la API. Para iniciar sesión y descargar actividades por primera vez, arranca el backend local y PostgreSQL siguiendo su README. Desde CMD en ese equipo, `curl.exe --fail http://localhost:8080/health` debe devolver `{"status":"UP"}`. Esta ruta comprueba disponibilidad HTTP; no prueba por sí sola el flujo completo.
 3. Abre este repositorio en Android Studio, sincroniza Gradle, selecciona la variante `debug` y ejecuta `app` en el emulador. Acepta el permiso de red local cuando Android lo solicite. No copies `local.properties` de otro equipo: Android Studio genera la configuración del SDK local.
 4. Inicia sesión con una cuenta OPERATOR de esa misma base de datos y consulta una obligación asignada, dentro de su ventana de ejecución. El clon no incluye usuarios, contraseñas, actividades, fotos ni sesiones de la demostración de otro equipo. La ruta de creación de cuentas se explica más abajo.
 5. Con conexión, abre el detalle para descargar pasos y requisitos. Apaga Wi-Fi y datos del emulador, registra el avance y las evidencias, confirma el envío y cierra y vuelve a abrir la app. El trabajo debe conservarse como pendiente de sincronización. Una instalación nueva sin detalles descargados no puede iniciar este recorrido offline.
 6. Restablece la conexión manteniendo el backend local y PostgreSQL disponibles. Espera al trabajo de sincronización o usa «Sincronizar ahora». El envío solo está confirmado cuando la API lo acepta; después debe aparecer en Historial como resultado operativo completado y pendiente de revisión, salvo que exista una evaluación explícita del supervisor. Se conserva la regla de vencimiento del servidor.
+7. Abre el icono de avisos del encabezado con un operario que tenga asignaciones. Comprueba los filtros Todos/Sin leer/Correctivas, el contador, la paginación, el corte de la bandeja y el marcado como leída. Tocar un aviso de obligación debe abrir su detalle; uno de sincronización, el centro de sincronización.
+8. Desde la administración (Flutter), asigna una acción correctiva al mismo operario. En «Acciones correctivas», abre el detalle, escribe el detalle, toma entre una y cinco fotografías y envía la atención. Verifica el historial y las atenciones anteriores. Si la administración devuelve la acción, el operario debe poder corregirla y reenviarla. Para probar respuestas perdidas, corta la conexión justo después de enviar, vuelve a conectar y usa «Reintentar envío»; no debe aparecer una atención duplicada.
 
 La primera sincronización de Gradle y la descarga del SDK requieren acceso a sus repositorios. La prueba offline se hace después de instalar y preparar la app. No borres los datos de la aplicación ni la reinstales desinstalándola mientras haya operaciones pendientes.
 
@@ -124,6 +132,13 @@ Las solicitudes protegidas usan `Authorization: Bearer <token>`.
 | `GET /api/v1/executions/{id}` | Consulta de una ejecución. |
 | `GET /api/v1/executions/{id}/evidence` | Consulta de evidencias asociadas. |
 | `POST /api/v1/executions/{id}/evidence` | Registro de metadatos `{ "type": "PHOTO", "url": "https://...", "description": null }`. |
+| `GET /api/v1/notifications` | Bandeja del operario con `type` repetible, `read`, `cursor` y `limit`; devuelve `items`, `unreadCount`, `nextCursor`, `hasMore` y `asOf`. |
+| `PATCH /api/v1/notifications/{notificationId}` | Marcar leída o no leída con `{ "read": true }` o `{ "read": false }`. |
+| `GET /api/v1/corrective-actions?cursor=&limit=20` | Página de correctivas propias, incluidas las anteriores a los avisos. |
+| `GET /api/v1/corrective-actions/{actionId}` | Detalle autorizado de una acción correctiva asignada, con estado, versión y eventos. |
+| `GET /api/v1/corrective-actions/{actionId}/attention-submissions` | Atenciones anteriores de la acción y metadatos de sus evidencias. |
+| `POST /api/v1/corrective-actions/{actionId}/attention-submissions` | Multipart con `command` (`expectedVersion`, `details`, `capturedAt[]`) y `files` (1–5 JPEG/PNG), usando `Idempotency-Key`. |
+| `GET /api/v1/corrective-actions/{actionId}/evidence/{evidenceId}/content` | Descarga privada de una evidencia de atención con la sesión del operario. |
 
 Los resultados del contrato anterior son `COMPLETED`, `PARTIAL` y `BLOCKED`. En el flujo configurado, el servidor determina `COMPLETED` al aceptar el envío. Los tipos de evidencia del backend son `PHOTO`, `QR_CODE`, `LOCATION` y `SIGNATURE`; la app integra la captura de los cuatro tipos a partir de los requisitos devueltos por la ejecución.
 
@@ -150,6 +165,8 @@ Las pruebas de ejecución también cubren el cuerpo HTTP del impedimento, la con
 `PhotoRepositoryTest`, `LocalPhotoFilesTest` y `PhotoViewModelTest` comprueban multipart, contenido privado, aislamiento de archivos, revisión local, cancelación, reintentos inmutables, conflictos y revocación de acceso. `PhotoFilesInstrumentedTest` valida en Android el proveedor configurado, la lectura real de JPEG y la orientación EXIF. Esta prueba genera un archivo propio de test; no captura ni sube fotos en obligaciones del usuario. La comprobación de la cámara y de las pantallas se realiza mediante Run de Android Studio.
 
 `StructuredEvidenceViewModelTest` cubre revisión local, prefijo QR, ubicación real mediante el proveedor, precisión, límites, respuestas perdidas, reintentos persistentes, conflictos y aislamiento. Las pruebas HTTP verifican JSON QR/LOCATION y multipart SIGNATURE, incluidos formato y tamaño. `RequiredEvidenceInstrumentedTest` dibuja mediante gestos sobre el panel desplazable, comprueba el PNG resultante, usa el decodificador QR real y verifica aislamiento del borrador en DataStore. El código QR generado es una imagen exclusiva de demostración; esta prueba no sustituye el escaneo físico con la cámara, que se valida con Run. `QrImageDecoderTest` verifica el lector real, rotación, inversión, transparencia, rechazo de otros códigos y límites de bytes. `QrImageReaderInstrumentedTest` lee PNG/JPEG mediante una URI privada real, rechaza archivos inválidos y comprueba que el botón de imagen solo aparezca para QR. Las pruebas del ViewModel verifican que importar una imagen conserve la revisión previa, el prefijo y la solicitud inmutable ante reintentos.
+
+`FollowUpRepositoryTest` comprueba el contrato HTTP de la bandeja y de las acciones correctivas: filtros repetibles, cursor y corte `asOf`, marcado de lectura, mapeo de recursos de obligación/correctiva y de la referencia de sincronización, detalle con eventos, orden de atenciones y evidencias, límites del multipart, reutilización de `Idempotency-Key` y descarga privada de evidencias. `FollowUpViewModelTest` cubre carga inicial, filtros, paginación sin duplicados, corte cambiado, lectura, sesión revocada, listado paginado de correctivas independiente de los avisos, corte estable y rechazo de respuestas de otra cuenta. `CorrectiveActionViewModelTest` cubre borrador y fotografías por cuenta/acción, límites de 5 fotos y 2000 caracteres, captura y descarte, respuesta perdida con la misma clave y contenido, reconciliación de conflictos, intento conservado para revisión, conversión a borrador, evidencia remota, acción ajena y archivos locales ausentes. `FollowUpScreenInstrumentedTest` comprueba en Compose el contador, la tarjeta no leída, el marcado como leída y la lista de acciones devueltas. Estas pruebas no necesitan emulador ni backend real, salvo la instrumentada, que requiere un dispositivo o emulador.
 
 | Objetivo | PowerShell |
 |:--|:--|
@@ -183,3 +200,53 @@ SYNCED confirma una operación; RETRYABLE conserva el mismo contenido para reint
 Las operaciones reconciliadas y archivos privados se conservan para recuperación y consulta; se excluyen de los pendientes y no se vuelven a enviar. Los UUID de las capturas se resuelven a sus IDs confirmados sin inventar IDs: el formulario conserva notas y selecciones al confirmar un inicio, y una fotografía seleccionada localmente puede consultarse después de sincronizar. No se implementa aquí una política de limpieza automática de archivos confirmados ni una edición de operaciones que requieren revisión. La evaluación del supervisor continúa separada del envío operativo.
 
 Las pruebas JVM OfflineBatchPlannerTest y OfflineSyncRemoteTest usan límites reales y HTTP local de pruebas para multipart binario, identidad y validación de respuestas. OfflineSyncEngineInstrumentedTest usa Room, DataStore y archivos reales con un backend controlado para verificar respuestas perdidas, confirmación parcial, más de 50 operaciones, cambios de cuenta, renovación, exclusión y fallos de disco. OfflineSyncMigrationTest migra una base poblada del esquema 1; OfflineSyncWorkerTest comprueba restricciones y reintentos con las [herramientas oficiales de prueba](https://developer.android.com/develop/background-work/background-tasks/testing/persistent/integration-testing). Estas pruebas no confirman la conectividad con el backend desplegado. La comprobación visual contra el backend local se realiza con Run de Android Studio, conservando la cola de prueba y recuperando la conexión.
+
+## Entrega y verificación física
+
+La entrega usa `versionName = "0.1.0"` y `versionCode = 2`. La variante `release` apunta a `https://service-compliance-api.onrender.com/`. Para distribuir, genera el APK o el bundle y fírmalo con la clave de la organización; el repositorio no incluye credenciales de firma.
+
+```powershell
+.\gradlew.bat test
+.\gradlew.bat lint
+.\gradlew.bat assembleDebug
+.\gradlew.bat assembleRelease
+.\gradlew.bat bundleRelease
+.\gradlew.bat installDebug
+```
+
+El APK de depuración queda en `app/build/outputs/apk/debug/`. Los artefactos release se generan sin firmar hasta configurar el keystore de entrega; no se debe publicar un APK sin firmar.
+
+### Verificación del backend
+
+La variante `debug` apunta al backend local en `http://10.0.2.2:8080/`; `release` conserva la URL pública configurada. La prueba local requiere iniciar el backend actualizado con PostgreSQL y una cuenta OPERATOR del mismo centro que sus asignaciones. El nuevo listado de correctivas requiere la migración V29; no cambia los endpoints existentes ni genera avisos retroactivos.
+
+Una respuesta `401` sin credenciales solo verifica la protección de la solicitud; no demuestra que una ruta exista ni que funcione para una cuenta autorizada. La entrega local se comprueba con autenticación, lectura de avisos, listado y detalle de correctivas, envío multipart, consulta privada de evidencia y reintento con la misma clave. La versión publicada y su configuración de almacenamiento deben comprobarse por separado con una cuenta autorizada, sin incluir credenciales en Git.
+
+### Alcance de la comprobación local
+
+Se verifican por separado la suite JVM y lint, los APK debug/release, las pruebas instrumentadas con DataStore y Room reales y el recorrido HTTP con PostgreSQL. La validación de correctivas incluye creación por supervisión, lectura del operario, envío multipart `201`, replay con la misma clave `200` y el mismo envío, descarga privada, devolución, nueva atención y cierre. El listado también incluye correctivas sin notificaciones anteriores.
+
+Los borradores y los intentos inciertos de atención se conservan por cuenta y acción; la consulta inicial y el envío correctivo requieren conexión. El flujo offline con cola Room y sincronización por lotes corresponde a las ejecuciones de obligaciones. Un fallo de conexión no confirma una atención y un envío aceptado no se vuelve editable por fallar su lectura posterior.
+
+La comprobación en emulador usa datos aislados. La firma de distribución, el backend publicado, el almacenamiento externo configurado y los permisos de un dispositivo físico se validan por separado; construir un APK release no acredita esas comprobaciones.
+
+### Lista de verificación en dispositivo físico
+
+Ejecutar con un operario real, backend local o publicado, y una acción correctiva asignada desde la administración Flutter.
+
+- [ ] Inicio de sesión, restauración de sesión, cierre y cambio de cuenta; la cola de la cuenta anterior permanece.
+- [ ] Permiso de cámara: conceder, denegar y volver a solicitar. La app explica el rechazo y no inventa una foto.
+- [ ] Cámara: capturar una fotografía de atención correctiva, revisar la vista previa, quitar y volver a capturar; límite de cinco.
+- [ ] Permiso de ubicación: conceder y denegar; el requisito LOCATION solo se registra con ubicación y precisión válidas.
+- [ ] QR: escanear con cámara y leer una imagen del selector; revisar el valor, el prefijo y los rechazos.
+- [ ] Firma: dibujar, revisar el PNG y confirmar que un panel vacío no se envía.
+- [ ] Bandeja de avisos: filtros, contador sin leer, paginación, marcar leída y apertura de obligación, acción correctiva y sincronización.
+- [ ] Acción correctiva: detalle, historial, envío con 1–5 fotos, devolución por el supervisor y reenvío.
+- [ ] Respuesta perdida: activar modo avión justo después de enviar, reconectar y reintentar; comprobar que no se duplica la atención ni el lote.
+- [ ] Flujo offline completo: descargar detalle, apagar red, registrar pasos/evidencias, reiniciar la app, reconectar y sincronizar.
+- [ ] Sesión vencida o revocada: la bandeja y el detalle se bloquean, pero la cola Room, los borradores y los envíos inciertos se conservan.
+- [ ] Notificación de sincronización: abre el centro de sincronización y muestra el estado real de la cola.
+- [ ] Orientación, pantalla pequeña y teclado: el formulario de atención y la bandeja siguen siendo utilizables.
+- [ ] Release: instalar el artefacto firmado, repetir login, cámara, QR, ubicación, firma y una sincronización; verificar la URL publicada.
+
+Los puntos de cámara, QR, ubicación, permisos y flujo offline no se pudieron ejecutar físicamente en este entorno de desarrollo; quedan preparados para completarse con la lista anterior antes de la entrega.

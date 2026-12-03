@@ -6,6 +6,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MultipartBody
 import java.math.BigDecimal
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.FollowUpRepository
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.OperationsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,7 @@ import java.io.IOException
 internal class FieldRepository(
     private val api: OperationsApi,
     private val gson: Gson = Gson()
-) : OperationsRepository {
+) : OperationsRepository, FollowUpRepository {
     override suspend fun executionHistory(query: ExecutionHistoryQuery, cursor: String?): ExecutionHistoryPage = apiCall {
         val response = api.executionHistory(query.fromDate.toString(), query.toDate.toString(),
             query.query.trim().takeIf(String::isNotBlank), query.reviewStatus?.name, cursor)
@@ -126,6 +127,100 @@ internal class FieldRepository(
             PrivatePhoto(output.toByteArray(), requireNotNull(mime))
         }
     } }
+
+    override suspend fun notifications(
+        types: Set<String>, read: Boolean?, cursor: String?, limit: Int
+    ): OperatorNotificationPage = apiCall {
+        require(limit in 1..100) { "El límite de notificaciones debe estar entre 1 y 100." }
+        val page = api.notifications(types.takeIf { it.isNotEmpty() }?.sorted(), read, cursor, limit)
+        require(page.asOf.isNotBlank()) { "El servidor no indicó el corte de la bandeja." }
+        require(!page.hasMore || page.nextCursor != null) { "El servidor no indicó el cursor siguiente." }
+        require(!page.hasMore || page.nextCursor != cursor) { "El servidor repitió el mismo cursor." }
+        OperatorNotificationPage(page.items.map {
+            OperatorNotification(it.id, it.type, it.reasonCode, it.title,
+                it.resource?.let { resource -> NotificationResource(resource.type, resource.id) },
+                it.synchronization?.let { sync -> NotificationSyncReference(sync.clientOperationId, sync.operationType) },
+                it.occurredAt, it.createdAt, it.read, it.readAt)
+        }, page.unreadCount, page.nextCursor, page.hasMore, page.asOf)
+    }
+
+    override suspend fun setNotificationRead(id: String, read: Boolean): NotificationReadState = apiCall {
+        val result = api.setNotificationRead(id, NotificationReadRequest(read))
+        NotificationReadState(result.id, result.read, result.readAt)
+    }
+
+    override suspend fun correctiveAction(id: Long): CorrectiveAction = apiCall {
+        api.correctiveAction(id).toDomain()
+    }
+
+    override suspend fun assignedCorrectiveActions(cursor: String?, limit: Int): AssignedCorrectiveActionPage = apiCall {
+        require(limit in 1..100) { "El límite de correctivas debe estar entre 1 y 100." }
+        val page = api.assignedCorrectiveActions(cursor, limit)
+        require(page.asOf.isNotBlank()) { "El servidor no indicó el corte de correctivas." }
+        require(!page.hasMore || !page.nextCursor.isNullOrBlank()) { "Falta el cursor de correctivas." }
+        require(!page.hasMore || page.nextCursor != cursor) { "El servidor repitió el cursor de correctivas." }
+        AssignedCorrectiveActionPage(page.items.map { it.toDomain() }, page.nextCursor, page.hasMore, page.asOf)
+    }
+
+    override suspend fun correctiveSubmissions(actionId: Long): List<CorrectiveAttentionSubmission> = apiCall {
+        api.correctiveSubmissions(actionId).map { it.toDomain() }
+            .sortedBy { it.submissionNumber }
+    }
+
+    override suspend fun submitCorrectiveAttention(
+        actionId: Long, upload: CorrectiveAttentionUpload
+    ): CorrectiveAttentionSubmission = apiCall {
+        require(upload.idempotencyKey.matches(Regex("[A-Za-z0-9._:-]{8,100}"))) {
+            "La clave de envío no es válida."
+        }
+        require(upload.expectedVersion >= 0) { "La versión esperada no es válida." }
+        val details = upload.details.trim()
+        require(details.isNotEmpty() && details.length <= 2000) {
+            "El detalle debe tener entre 1 y 2000 caracteres."
+        }
+        require(upload.files.size in 1..5) { "Debes adjuntar entre 1 y 5 fotografías." }
+        val files = upload.files.mapIndexed { index, item ->
+            require(item.contentType == "image/jpeg" || item.contentType == "image/png")
+            require(item.bytes.isNotEmpty() && item.bytes.size <= MAX_PHOTO_BYTES)
+            require(item.capturedAt.isNotBlank())
+            val extension = if (item.contentType == "image/png") "png" else "jpg"
+            MultipartBody.Part.createFormData("files", "corrective-${index + 1}.$extension",
+                item.bytes.toRequestBody(item.contentType.toMediaType()))
+        }
+        val command = gson.toJson(CorrectiveSubmissionCommand(
+            upload.expectedVersion, details, upload.files.map { it.capturedAt }
+        )).toRequestBody("application/json".toMediaType())
+        api.submitCorrectiveAttention(actionId, upload.idempotencyKey, command, files).toDomain()
+    }
+
+    override suspend fun correctiveEvidenceContent(actionId: Long, evidenceId: Long): PrivatePhoto =
+        withContext(Dispatchers.IO) { apiCall {
+            api.correctiveEvidenceContent(actionId, evidenceId).use { response ->
+                val mime = response.contentType()?.toString()?.substringBefore(';')
+                if (mime !in setOf("image/jpeg", "image/png") || response.contentLength() > MAX_PHOTO_BYTES) {
+                    throw OperationsFailure(OperationsFailureKind.UNKNOWN, "El servidor no devolvió una evidencia válida.")
+                }
+                val bytes = readLimited(response, "La evidencia supera el tamaño permitido.")
+                PrivatePhoto(bytes, requireNotNull(mime))
+            }
+        } }
+
+    private fun readLimited(response: okhttp3.ResponseBody, oversizedMessage: String): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        response.byteStream().use { input ->
+            val buffer = ByteArray(8192)
+            var read = input.read(buffer)
+            while (read != -1) {
+                if (output.size() + read > MAX_PHOTO_BYTES) {
+                    throw OperationsFailure(OperationsFailureKind.UNKNOWN, oversizedMessage)
+                }
+                output.write(buffer, 0, read)
+                read = input.read(buffer)
+            }
+        }
+        if (output.size() == 0) throw OperationsFailure(OperationsFailureKind.UNKNOWN, "La evidencia está vacía.")
+        return output.toByteArray()
+    }
 
     private fun String.asTextPart() = toRequestBody("text/plain".toMediaType())
     private fun Double?.asDecimalPart() = this?.let { BigDecimal.valueOf(it).toPlainString().asTextPart() }
@@ -287,6 +382,39 @@ internal class FieldRepository(
         url = url,
         description = description,
         createdAt = createdAt
+    )
+
+    private fun CorrectiveActionDto.toDomain() = CorrectiveAction(
+        id = id,
+        caseId = caseId,
+        sourceComplianceResultId = sourceComplianceResultId,
+        assigneeId = assigneeId,
+        description = description,
+        targetDate = targetDate,
+        timezone = timezone,
+        state = CorrectiveActionState.valueOf(state),
+        status = CorrectiveActionStatus.valueOf(status),
+        version = version,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        closedAt = closedAt,
+        events = events.sortedBy { it.actionVersion }.map {
+            CorrectiveActionEvent(it.id, it.actionVersion, it.fromState?.let(CorrectiveActionState::valueOf),
+                CorrectiveActionState.valueOf(it.toState), it.actorId, it.reason, it.occurredAt)
+        }
+    )
+
+    private fun CorrectiveAttentionSubmissionDto.toDomain() = CorrectiveAttentionSubmission(
+        id = id,
+        correctiveActionId = correctiveActionId,
+        submissionNumber = submissionNumber,
+        actionVersion = actionVersion,
+        details = details,
+        submittedAt = submittedAt,
+        evidence = evidence.sortedBy { it.order }.map {
+            CorrectiveEvidence(it.id, it.order, it.contentType, it.fileSize, it.checksum,
+                it.capturedAt, it.createdAt, it.contentPath)
+        }
     )
 
     private fun String?.normalizedOrNull(): String? = this?.trim()?.takeIf(String::isNotEmpty)

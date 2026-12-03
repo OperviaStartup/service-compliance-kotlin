@@ -292,7 +292,10 @@ fun AppNavHost(container: AppContainer) {
                             syncStore = container.offlineSyncStore,
                             synchronizer = container.operatorSynchronizer,
                             onOpenObligation = { selectedObligationId = it },
-                            onLogout = onLogout
+                            onLogout = onLogout,
+                            followUpRepository = container.followUpRepository,
+                            correctiveAttentionStore = container.correctiveAttentionStore,
+                            correctiveEvidenceFiles = container.correctiveEvidenceFiles
                         )
                     } else {
                         FieldOperationsRoute(

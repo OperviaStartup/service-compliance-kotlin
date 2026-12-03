@@ -6,7 +6,12 @@ import com.opervia.example.serviceCompliance.core.session.SessionStore
 import com.opervia.example.serviceCompliance.features.iam.data.AuthRepositoryImpl
 import com.opervia.example.serviceCompliance.features.iam.presentation.login.LoginViewModelFactory
 import com.opervia.example.serviceCompliance.features.operations.data.FieldRepository
+import com.opervia.example.serviceCompliance.features.operations.data.LocalCorrectiveAttentionStore
+import com.opervia.example.serviceCompliance.features.operations.data.LocalCorrectiveEvidenceFiles
 import com.opervia.example.serviceCompliance.features.operations.data.LocalFieldOperationsStore
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.CorrectiveAttentionStore
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.CorrectiveEvidenceFiles
+import com.opervia.example.serviceCompliance.features.operations.domain.repository.FollowUpRepository
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.OperationsRepository
 import com.opervia.example.serviceCompliance.features.operations.domain.repository.OfflineOperationStore
 import com.opervia.example.serviceCompliance.features.operations.data.offline.*
@@ -47,6 +52,12 @@ class AppContainer(context: Context, baseUrl: String) {
         override suspend fun cachedSession() = authMutex.withLock { originalAuthRepository.cachedSession() }
         override suspend fun logout() = authMutex.withLock { originalAuthRepository.logout() }
     }
-    val operationsRepository: OperationsRepository = FieldRepository(apiClient.operationsApi)
+    private val fieldRepository = FieldRepository(apiClient.operationsApi)
+    val operationsRepository: OperationsRepository = fieldRepository
+    val followUpRepository: FollowUpRepository = fieldRepository
+    val correctiveEvidenceFiles: CorrectiveEvidenceFiles by lazy {
+        LocalCorrectiveEvidenceFiles(File(context.filesDir, "field-photos"))
+    }
+    val correctiveAttentionStore: CorrectiveAttentionStore by lazy { LocalCorrectiveAttentionStore(context) }
     val loginViewModelFactory = LoginViewModelFactory(authRepository)
 }
