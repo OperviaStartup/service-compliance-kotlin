@@ -15,8 +15,8 @@ android {
         applicationId = "com.opervia.example.serviceCompliance"
         minSdk = 30
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -32,8 +32,8 @@ android {
                 "\"https://service-compliance-api.onrender.com/\""
             )
             optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                // The scoped optimizer produced an IllegalAccessError during AndroidX Startup.
+                enable = false
             }
         }
     }
