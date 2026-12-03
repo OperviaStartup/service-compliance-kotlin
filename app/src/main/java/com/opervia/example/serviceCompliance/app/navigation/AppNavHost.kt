@@ -53,6 +53,7 @@ import java.net.URI
 import java.io.IOException
 
 private const val LOGIN_ROUTE = "/login"
+private const val ACTIVATE_INVITATION_ROUTE = "/activate-invitation"
 private const val ACTIVE_ACCOUNT_ROUTE = "/active-account"
 
 @Composable
@@ -244,6 +245,7 @@ fun AppNavHost(container: AppContainer) {
                 onIdentifierChanged = loginViewModel::identifierChanged,
                 onPasswordChanged = loginViewModel::passwordChanged,
                 onForgotPassword = loginViewModel::forgotPasswordClicked,
+                onActivateAccount = { navController.navigate(ACTIVATE_INVITATION_ROUTE) },
                 onLogin = {
                     loginViewModel.login { authenticatedSession ->
                         session = authenticatedSession
@@ -255,6 +257,13 @@ fun AppNavHost(container: AppContainer) {
                         }
                     }
                 }
+            )
+        }
+
+        composable(ACTIVATE_INVITATION_ROUTE) {
+            com.opervia.example.serviceCompliance.features.iam.presentation.login.InvitationActivationScreen(
+                activate = container::activateInvitation,
+                onBack = { navController.popBackStack() }
             )
         }
 

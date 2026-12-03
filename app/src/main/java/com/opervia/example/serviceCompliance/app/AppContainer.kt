@@ -4,6 +4,7 @@ import android.content.Context
 import com.opervia.example.serviceCompliance.core.network.ApiClient
 import com.opervia.example.serviceCompliance.core.session.SessionStore
 import com.opervia.example.serviceCompliance.features.iam.data.AuthRepositoryImpl
+import com.opervia.example.serviceCompliance.features.iam.data.remote.ActivateInvitationRequest
 import com.opervia.example.serviceCompliance.features.iam.presentation.login.LoginViewModelFactory
 import com.opervia.example.serviceCompliance.features.operations.data.FieldRepository
 import com.opervia.example.serviceCompliance.features.operations.data.LocalCorrectiveAttentionStore
@@ -45,6 +46,9 @@ class AppContainer(context: Context, baseUrl: String) {
     private val apiClient = ApiClient(baseUrl, sessionStore)
     private val authMutex = Mutex()
     private val originalAuthRepository = AuthRepositoryImpl(apiClient.authApi, sessionStore)
+    suspend fun activateInvitation(token: String, password: String) =
+        apiClient.authApi.activateInvitation(ActivateInvitationRequest(token, password))
+
     // El recorrido y endpoints de autenticación se conservan; se evita la rotación simultánea del refresh token.
     val authRepository: AuthRepository = object : AuthRepository by originalAuthRepository {
         override suspend fun login(identifier: String, password: String) = authMutex.withLock { originalAuthRepository.login(identifier, password) }

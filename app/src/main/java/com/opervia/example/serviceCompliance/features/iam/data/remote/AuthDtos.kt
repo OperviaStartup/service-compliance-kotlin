@@ -1,5 +1,7 @@
 package com.opervia.example.serviceCompliance.features.iam.data.remote
 
+data class ActivateInvitationRequest(val token: String, val password: String)
+
 // Request DTOs
 data class LoginRequestDto(
     val identifier: String,
