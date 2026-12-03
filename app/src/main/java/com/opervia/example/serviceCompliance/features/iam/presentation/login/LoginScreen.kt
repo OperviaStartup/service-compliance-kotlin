@@ -40,7 +40,8 @@ fun LoginScreen(
     onIdentifierChanged: (String) -> Unit,
     onPasswordChanged: (String) -> Unit,
     onLogin: () -> Unit,
-    onForgotPassword: () -> Unit = {}
+    onForgotPassword: () -> Unit = {},
+    onActivateAccount: () -> Unit = {}
 ) {
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
@@ -199,6 +200,13 @@ fun LoginScreen(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
                     ) {
                         Text("¿Olvidaste tu contraseña?", color = Color(0xFF00847E))
+                    }
+                    TextButton(
+                        onClick = onActivateAccount,
+                        enabled = !state.loading,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Activar cuenta con invitación", color = OperviaAction)
                     }
                 }
             }
